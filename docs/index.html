@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brunata Online for Home Assistant — water, heat and electricity meters</title>
+  <meta name="description" content="Home Assistant integration for Brunata Online. Shows your Brunata water meters, heat cost allocators, heat meters and electricity meters as sensors with long-term statistics. Install via the Marketplace or HACS.">
+  <link rel="canonical" href="https://msl-da.github.io/brunata_online/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Brunata Online for Home Assistant">
+  <meta property="og:description" content="Show your Brunata water, heat and electricity meters in Home Assistant.">
+  <meta property="og:url" content="https://msl-da.github.io/brunata_online/">
+  <meta property="og:image" content="https://raw.githubusercontent.com/MSL-DA/brunata_online/refs/heads/main/images/logo_readme.png">
+  <meta name="twitter:card" content="summary">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": "Brunata Online for Home Assistant",
+    "alternateName": "Brunata",
+    "description": "Home Assistant integration that shows Brunata Online water meters, heat cost allocators, heat meters and electricity meters as sensors.",
+    "url": "https://msl-da.github.io/brunata_online/",
+    "codeRepository": "https://github.com/MSL-DA/brunata_online",
+    "programmingLanguage": "Python",
+    "runtimePlatform": "Home Assistant",
+    "license": "https://github.com/MSL-DA/brunata_online/blob/main/LICENSE",
+    "author": { "@type": "Person", "name": "MSL-DA", "url": "https://github.com/MSL-DA" }
+  }
+  </script>
+
+  <style>
+    :root { --fg:#1d1d1f; --muted:#5f6368; --bg:#ffffff; --card:#f5f5f7; --accent:#03a9f4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg:#f2f2f2; --muted:#a8a8ad; --bg:#111214; --card:#1c1d20; }
+    }
+    * { box-sizing: border-box; }
+    body { margin:0; font:16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:var(--fg); background:var(--bg); }
+    main { max-width:760px; margin:0 auto; padding:48px 20px 64px; }
+    header img { max-width:220px; height:auto; }
+    h1 { font-size:2rem; line-height:1.25; margin:24px 0 8px; }
+    h2 { font-size:1.3rem; margin:40px 0 12px; }
+    h3 { font-size:1.05rem; margin:24px 0 8px; }
+    p.lead { font-size:1.15rem; color:var(--muted); margin-top:0; }
+    a { color:var(--accent); }
+    .buttons a { display:inline-block; margin:8px 8px 0 0; padding:10px 18px; border-radius:8px; background:var(--accent); color:#fff; text-decoration:none; font-weight:600; }
+    .buttons a.secondary { background:var(--card); color:var(--fg); }
+    .note { background:var(--card); border-radius:8px; padding:12px 16px; }
+    ul, ol { padding-left:22px; }
+    code { background:var(--card); padding:1px 5px; border-radius:4px; font-size:.92em; }
+    footer { margin-top:56px; color:var(--muted); font-size:.9rem; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="https://raw.githubusercontent.com/MSL-DA/brunata_online/refs/heads/main/images/logo_readme.png" alt="Brunata logo" width="220">
+  </header>
+
+  <h1>Brunata Online for Home Assistant</h1>
+  <p class="lead">A Home Assistant integration that reads your meters from Brunata Online and shows them as sensors: water meters, heat cost allocators, heat meters and electricity meters.</p>
+
+  <div class="buttons">
+    <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=MSL-DA&amp;repository=brunata_online&amp;category=integration">Open in the Marketplace</a>
+    <a class="secondary" href="https://github.com/MSL-DA/brunata_online">Source code on GitHub</a>
+    <a class="secondary" href="https://github.com/MSL-DA/brunata_online/wiki">Documentation</a>
+  </div>
+
+  <p class="note">This is a community integration. It is not affiliated with or supported by Brunata.</p>
+
+  <h2>What it does</h2>
+  <ul>
+    <li>Finds every supported meter on your Brunata Online account during setup.</li>
+    <li>Supports water meters (m³), electricity meters (kWh), heat cost allocators (units) and heat meters (energy units such as kWh, MWh or GJ).</li>
+    <li>Creates one device per meter, named after the placement you set in Brunata Online.</li>
+    <li>Uses standard Home Assistant device classes and state classes, with full long-term statistics.</li>
+    <li>Electricity meters and heat meters can be added to the Home Assistant Energy dashboard.</li>
+    <li>Polls Brunata Online once an hour. How often a new reading appears depends on the meter itself.</li>
+  </ul>
+
+  <h2>Installation</h2>
+  <p>Requires Home Assistant 2025.3 or newer.</p>
+
+  <h3>Marketplace — Home Assistant 2026.11 or newer</h3>
+  <ol>
+    <li>Open <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=MSL-DA&amp;repository=brunata_online&amp;category=integration">Brunata in the Marketplace</a>, or go to <strong>Settings → Marketplace</strong> and search for <strong>Brunata</strong>.</li>
+    <li>Install the integration.</li>
+    <li>Enter your Brunata email and password.</li>
+  </ol>
+
+  <h3>HACS — Home Assistant 2026.10 or older</h3>
+  <ol>
+    <li>Open <strong>HACS</strong> in Home Assistant.</li>
+    <li>Search for <strong>Brunata</strong> and click <strong>⋮ Download</strong>.</li>
+    <li>Restart Home Assistant.</li>
+    <li>Go to <strong>Settings → Devices &amp; Services</strong>, click <strong>Add Integration</strong> and search for <strong>Brunata</strong>.</li>
+    <li>Enter your Brunata email and password.</li>
+  </ol>
+
+  <h2>Questions and problems</h2>
+  <p>See the <a href="https://github.com/MSL-DA/brunata_online/wiki/Using-the-sensors">wiki page on using the sensors</a>, including which meters work in the Energy dashboard. If a meter is missing or something does not work, <a href="https://github.com/MSL-DA/brunata_online/issues">open an issue on GitHub</a>.</p>
+
+  <footer>
+    <p>Brunata Online for Home Assistant · MIT licence · <a href="https://github.com/MSL-DA/brunata_online">github.com/MSL-DA/brunata_online</a></p>
+  </footer>
+</main>
+</body>
+</html>
