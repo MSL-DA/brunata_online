@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brunata Home Assistant Integration | Brunata Online</title>
+  <meta name="description" content="Monitor your Brunata Online water, electricity and heating meters in Home Assistant. Install the community Brunata integration through Home Assistant Marketplace or HACS.">
+  <meta name="robots" content="index,follow">
+  <link rel="canonical" href="https://msl-da.github.io/brunata_online/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Brunata Home Assistant Integration">
+  <meta property="og:description" content="Bring your Brunata Online meter readings into Home Assistant.">
+  <meta property="og:url" content="https://msl-da.github.io/brunata_online/">
+  <meta name="theme-color" content="#101b2d">
+  <link rel="stylesheet" href="assets/style.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Brunata Online for Home Assistant",
+    "applicationCategory": "HomeApplication",
+    "operatingSystem": "Home Assistant",
+    "description": "A community Home Assistant integration for monitoring water, electricity, heat cost allocator and heat meter readings from Brunata Online.",
+    "softwareRequirements": "Home Assistant 2025.3 or newer",
+    "url": "https://github.com/MSL-DA/brunata_online",
+    "codeRepository": "https://github.com/MSL-DA/brunata_online",
+    "license": "https://opensource.org/license/mit"
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="#top" aria-label="Brunata for Home Assistant home">
+      <span class="brand-mark">B</span>
+      <span>Brunata <span class="muted">for Home Assistant</span></span>
+    </a>
+    <nav aria-label="Main navigation">
+      <a href="#features">Features</a>
+      <a href="#installation">Installation</a>
+      <a href="#faq">FAQ</a>
+      <a class="nav-cta" href="https://github.com/MSL-DA/brunata_online">View on GitHub ↗</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="pulse"></span> COMMUNITY HOME ASSISTANT INTEGRATION</p>
+        <h1>Your Brunata meters.<br><span>Inside Home Assistant.</span></h1>
+        <p class="hero-lead">Monitor water, electricity and heating readings from your Brunata Online account directly in your smart home.</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#installation">Get started <span>→</span></a>
+          <a class="button button-secondary" href="https://github.com/MSL-DA/brunata_online">Explore the project ↗</a>
+        </div>
+        <p class="compatibility">Requires Home Assistant 2025.3 or newer.</p>
+      </div>
+      <div class="meter-panel" aria-label="Illustrative meter overview">
+        <div class="panel-top"><span class="panel-dot"></span><span>YOUR HOME · METER OVERVIEW</span><span class="panel-live">CONNECTED</span></div>
+        <div class="meter-row">
+          <div class="meter-icon water">≈</div><div class="meter-info"><strong>Water</strong><small>Water meter</small></div><div class="meter-value">m³</div>
+        </div>
+        <div class="meter-row">
+          <div class="meter-icon power">ϟ</div><div class="meter-info"><strong>Electricity</strong><small>Electricity meter</small></div><div class="meter-value">kWh</div>
+        </div>
+        <div class="meter-row">
+          <div class="meter-icon heat">⌁</div><div class="meter-info"><strong>Heating</strong><small>Heat meter</small></div><div class="meter-value">kWh</div>
+        </div>
+        <div class="meter-row">
+          <div class="meter-icon radiator">▦</div><div class="meter-info"><strong>Heat cost allocator</strong><small>Radiator meter</small></div><div class="meter-value">units</div>
+        </div>
+        <div class="panel-foot"><span>Automatic meter discovery</span><span class="check">✓</span></div>
+      </div>
+    </section>
+
+    <section class="trust-strip" aria-label="Project highlights">
+      <div><strong>4</strong><span>meter categories</span></div>
+      <div><strong>Automatic</strong><span>meter discovery</span></div>
+      <div><strong>Hourly</strong><span>account polling</span></div>
+      <div><strong>Open source</strong><span>MIT licensed</span></div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="section-heading">
+        <p class="eyebrow">WHAT IT DOES</p>
+        <h2>One place for your meter data.</h2>
+        <p>The integration connects Home Assistant to Brunata Online and creates a separate device for every supported meter found on your account.</p>
+      </div>
+      <div class="feature-grid">
+        <article class="feature-card"><div class="feature-symbol water">≈</div><h3>Water meters</h3><p>Bring water consumption readings, measured in cubic metres (m³), into Home Assistant.</p></article>
+        <article class="feature-card"><div class="feature-symbol power">ϟ</div><h3>Electricity meters</h3><p>Access electricity readings in kWh and use them in your smart-home dashboards.</p></article>
+        <article class="feature-card"><div class="feature-symbol heat">⌁</div><h3>Heat meters</h3><p>Retrieve heat meter readings in the units provided by Brunata, such as kWh, MWh or GJ.</p></article>
+        <article class="feature-card"><div class="feature-symbol radiator">▦</div><h3>Heat cost allocators</h3><p>Bring radiator heat cost allocator readings, reported in units, into Home Assistant.</p></article>
+      </div>
+      <div class="details-band">
+        <div><span class="detail-check">✓</span><span>Automatic discovery of supported meters</span></div>
+        <div><span class="detail-check">✓</span><span>One Home Assistant device per meter</span></div>
+        <div><span class="detail-check">✓</span><span>Long-term statistics support</span></div>
+        <div><span class="detail-check">✓</span><span>Meter names based on their Brunata Online placement</span></div>
+      </div>
+      <p class="note">New readings depend on the reporting interval of the individual meter. The integration checks Brunata Online once per hour; this does not mean every meter publishes a new reading hourly.</p>
+    </section>
+
+    <section class="install-section" id="installation">
+      <div class="section-heading">
+        <p class="eyebrow">GET CONNECTED</p>
+        <h2>Install the integration.</h2>
+        <p>Choose the installation method that matches your Home Assistant version.</p>
+      </div>
+      <div class="install-grid">
+        <article class="install-card featured">
+          <span class="install-label">HOME ASSISTANT 2026.11 OR NEWER</span>
+          <h3>Home Assistant Marketplace</h3>
+          <p>Install Brunata directly from the Marketplace.</p>
+          <ol>
+            <li>Open the <a href="https://my.home-assistant.io/redirect/marketplace/">Brunata Marketplace page</a>, or open Settings → Marketplace.</li>
+            <li>Search for <strong>Brunata</strong> and install the integration.</li>
+            <li>Enter your Brunata Online email and password when prompted.</li>
+          </ol>
+          <a class="text-link" href="https://my.home-assistant.io/redirect/marketplace/">Open Marketplace ↗</a>
+        </article>
+        <article class="install-card">
+          <span class="install-label">HOME ASSISTANT 2026.10 OR OLDER</span>
+          <h3>Install with HACS</h3>
+          <p>Find and download Brunata through HACS.</p>
+          <ol>
+            <li>Open HACS in Home Assistant.</li>
+            <li>Search for <strong>Brunata</strong> and select Download from the menu.</li>
+            <li>Restart Home Assistant.</li>
+            <li>Go to Settings → Devices & Services → Add Integration.</li>
+            <li>Search for <strong>Brunata</strong> and enter your Brunata Online credentials.</li>
+          </ol>
+          <a class="text-link" href="https://github.com/MSL-DA/brunata_online">Repository and source code ↗</a>
+        </article>
+      </div>
+      <p class="security-note"><strong>Privacy:</strong> Your Brunata Online credentials are entered in Home Assistant during setup. Never share your password in an issue, forum post or support request.</p>
+    </section>
+
+    <section class="section faq-section" id="faq">
+      <div class="section-heading">
+        <p class="eyebrow">HELP & SUPPORT</p>
+        <h2>Frequently asked questions.</h2>
+      </div>
+      <details><summary>Is this an official Brunata integration?</summary><p>No. This is a community-developed integration and is not affiliated with, endorsed by or supported by Brunata.</p></details>
+      <details><summary>Which Home Assistant version is required?</summary><p>Home Assistant 2025.3 or newer is required. The recommended installation method depends on your Home Assistant version; see the installation section above.</p></details>
+      <details><summary>Which meters are supported?</summary><p>The integration supports water meters, electricity meters, heat cost allocators and heat meters exposed through your Brunata Online account. Meter availability depends on your account and the data Brunata provides.</p></details>
+      <details><summary>Why does a sensor not update every hour?</summary><p>The integration polls Brunata Online once per hour. However, the time at which a new reading appears depends on the meter's own reporting interval.</p></details>
+      <details><summary>Where can I get help or report an unsupported meter?</summary><p>Please use the <a href="https://github.com/MSL-DA/brunata_online/issues">GitHub issue tracker</a> for bugs and unsupported meters. For usage details, see the <a href="https://github.com/MSL-DA/brunata_online/wiki">project wiki</a>.</p></details>
+    </section>
+
+    <section class="closing-cta">
+      <p class="eyebrow">OPEN SOURCE · COMMUNITY MAINTAINED</p>
+      <h2>Ready to bring Brunata into your smart home?</h2>
+      <p>Explore the code, read the documentation or help improve the integration.</p>
+      <a class="button button-primary" href="https://github.com/MSL-DA/brunata_online">Visit Brunata on GitHub ↗</a>
+    </section>
+  </main>
+
+  <footer>
+    <a class="brand" href="#top"><span class="brand-mark">B</span><span>Brunata <span class="muted">for Home Assistant</span></span></a>
+    <p>Independent community project. Not affiliated with or supported by Brunata.</p>
+    <p>© <span id="year">2026</span> · <a href="https://github.com/MSL-DA/brunata_online">Source code on GitHub</a></p>
+  </footer>
+  <script>document.getElementById('year').textContent = new Date().getFullYear();</script>
+</body>
+</html>
