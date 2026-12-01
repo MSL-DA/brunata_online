@@ -27,18 +27,7 @@ CREDENTIALS = {"email": "test@example.com", "password": "password123"}
 
 
 def _add_meter_device(hass: HomeAssistant, entry: MockConfigEntry, meter_id: str):
-    """Register the device a meter would have, without setting the entry up.
-
-    The reconfigure step reads the entry's meters from the device registry
-    rather than from the coordinator, because the dialog can be opened while
-    the entry is not loaded. Creating the device directly is what models that.
-
-    The identifier is built from DEVICE_ID_PREFIX, the same constant sensor.py
-    builds the real one from and config_flow.py strips the meter id back out
-    of. A literal here would keep producing the old spelling if that prefix
-    ever moved, and the step under test would then find no meters at all —
-    which is a passing result for some of these tests.
-    """
+    """Register the device a meter would have, without setting the entry up."""
     return dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, f"{DEVICE_ID_PREFIX}{meter_id}")},
@@ -54,12 +43,7 @@ def _schema_default(schema, key: str):
     raise AssertionError(f"{key} missing from schema")
 
 
-# --- validate_input itself -------------------------------------------------
-#
-# Every other test in this file replaces validate_input() with a stub, which is
-# right for testing the dialog around it but left the function itself with no
-# coverage at all: the error mapping, the title and the client close could all
-# have been deleted with nothing turning red.
+# --- validate_input itself (stubbed in the rest of the file) ---------------
 
 
 async def test_validate_input_returns_the_entry_title(
@@ -113,27 +97,16 @@ async def test_validate_input_always_closes_the_client(
 
 
 # --- The user step ---------------------------------------------------------
-#
-# validate_input() is stubbed throughout: the real one builds an API client and
-# performs a live login, and it has its own tests above. What is under test
-# here is the dialog around it — which step is shown, what is stored, and what
-# the user is told when the login does not go through.
 
 _VALIDATE_INPUT = "custom_components.brunata.config_flow.validate_input"
 
-# What validate_input() returns for CREDENTIALS. Spelled out rather than
-# imported from _entry_title(), so a change to the title format has to be
-# agreed with the test above that asserts the format itself, instead of every
-# stub in this file silently following it.
+# What validate_input() returns for CREDENTIALS. Written out, not built with
+# _entry_title(), so the format is pinned by one test only.
 ENTRY_TITLE = "Brunata (test@example.com)"
 
 
 async def test_the_dialog_opens_on_the_credentials_form(hass: HomeAssistant):
-    """Adding the integration asks for credentials and nothing else.
-
-    The step id is what decides which translation strings the frontend shows,
-    so it is asserted rather than taken on trust.
-    """
+    """Adding the integration asks for credentials and nothing else."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
@@ -146,11 +119,7 @@ async def test_the_dialog_opens_on_the_credentials_form(hass: HomeAssistant):
 async def test_accepted_credentials_are_stored_on_a_new_entry(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """A login that goes through ends the dialog and keeps what was typed.
-
-    The stored data is asserted in full: the entry is the only place the
-    password lives, and the integration cannot log in again without it.
-    """
+    """A login that goes through ends the dialog and keeps what was typed."""
     form = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
@@ -177,13 +146,7 @@ async def test_accepted_credentials_are_stored_on_a_new_entry(
 async def test_a_rejected_login_leaves_the_form_open_with_a_reason(
     hass: HomeAssistant, mock_brunata_client, raised, shown
 ):
-    """Each failure has to come back as its own message on the same form.
-
-    All three paths matter and none of them were covered before. A connection
-    problem reported as "invalid_auth" sends the user off changing a password
-    that was never wrong, and an unexpected error reported as either of the
-    other two hides a bug behind advice that cannot help.
-    """
+    """Each failure has to come back as its own message on the same form."""
     form = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
@@ -205,17 +168,7 @@ async def test_a_rejected_login_leaves_the_form_open_with_a_reason(
 async def test_reauth_replaces_the_stored_password(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """Re-authenticating writes the new password onto the existing entry.
-
-    The entry is reloaded on success, which is why the coordinator's update is
-    stubbed as well: without it the reload performs a real refresh and the
-    assertions below race it.
-
-    Asserted on the entry rather than on the flow result, because storing the
-    password is the entire point of the step — an abort with
-    "reauth_successful" that left the old password behind would look like a
-    success and fail on the next poll.
-    """
+    """Re-authenticating writes the new password onto the existing entry."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=CREDENTIALS["email"],
@@ -314,14 +267,7 @@ async def test_flow_reauth_cannot_connect(hass: HomeAssistant, mock_brunata_clie
 async def test_reauth_asks_for_the_password_only(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """The address is not a field in the reauth dialog.
-
-    It used to be, with the stored address as its default, and changing it
-    aborted with wrong_account — a field whose only use was to make that
-    mistake. Moving to another address is what the reconfigure dialog is for.
-    The address is shown in the description instead, so the user can still see
-    which account the dialog is about.
-    """
+    """The address is not a field in the reauth dialog."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="test@example.com",
@@ -336,9 +282,7 @@ async def test_reauth_asks_for_the_password_only(
 
     assert form["step_id"] == "reauth_confirm"
     assert [str(marker) for marker in form["data_schema"].schema] == ["password"]
-    # Only the key this integration supplies. Home Assistant adds its own to a
-    # reauth dialog — "name", the entry's title — so the dictionary as a whole
-    # is not ours to pin down.
+    # Only our key; Home Assistant adds "name" itself.
     assert form["description_placeholders"]["email"] == "test@example.com"
 
 
@@ -435,11 +379,6 @@ async def test_flow_user_stores_and_logs_in_with_the_normalised_email(
 ):
     """Normalisation has to reach the credentials and the entry, not just the
     unique_id.
-
-    Storing the raw string meant an address pasted from a password manager as
-    "  Bruger@Example.COM " was sent to Keycloak with the whitespace attached:
-    the login failed, the user was told the password was wrong, and the entry
-    title carried the padding too.
     """
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -508,12 +447,7 @@ async def test_reauth_logs_in_with_the_normalised_email(
 async def test_reconfigure_updates_the_password(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """Changing a password in Brunata Online should not require a failure first.
-
-    Without this step the only route is to wait for the integration to fail on
-    the old password and let reauth start — up to an hour of a broken
-    integration and a notification about something the user already fixed.
-    """
+    """Changing a password in Brunata Online should not require a failure first."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="test@example.com",
@@ -555,15 +489,6 @@ async def test_reconfigure_with_the_same_address_does_not_list_meters(
 ):
     """An unchanged address is a password change, and a password change must
     stay one round trip.
-
-    The meter listing exists to prove that a *new* address is the same
-    household. Running it on every password change would double the traffic
-    against a bot-protected endpoint for a question already answered.
-
-    Asserted on the helper rather than on the client's own call counter: a
-    successful reconfiguration reloads the entry, and the reload fetches the
-    meters as an ordinary update, so the counter cannot say which of the two
-    it was counting.
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -597,15 +522,7 @@ async def test_reconfigure_with_the_same_address_does_not_list_meters(
 async def test_reconfigure_normalises_an_address_stored_before_1_4_0(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """The stored address is normalised on the way out, not assumed to be clean.
-
-    async_step_user only started normalising what it writes in 1.4.0. Before
-    that, only the unique_id derived from the address was cleaned up, so an
-    older entry can hold "  Bruger@Example.COM " verbatim. The form offers the
-    stored value as its default, so without normalising it here the user would
-    submit the padded string back and Keycloak would reject it — and they would
-    be told their password was wrong.
-    """
+    """The stored address is normalised on the way out, not assumed to be clean."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="bruger@example.com",
@@ -677,11 +594,6 @@ async def test_reconfigure_moves_the_address_when_the_meters_match(
 ):
     """The whole point of the step: a Brunata account reached under a new
     e-mail keeps its history.
-
-    Deleting and re-adding the integration is the alternative, and it starts
-    every meter's long term statistics from zero. Moving the entry does not,
-    because entry_id is what the entity and device registries are keyed on and
-    entry_id cannot change.
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -716,14 +628,7 @@ async def test_reconfigure_moves_the_address_when_the_meters_match(
 async def test_reconfigure_refuses_an_address_missing_a_known_meter(
     hass: HomeAssistant, mock_brunata_client, mock_meter
 ):
-    """A partial match is the one case where statistics can actually be lost.
-
-    The identity would move, but a meter whose number the new account does not
-    report becomes a new sensor with a new internal id, and the old one is left
-    behind without data. The user gets no notice and finds out in the energy
-    dashboard months later. So the flow stops instead, and the user still has
-    the route they have today: delete the integration and set it up again.
-    """
+    """A partial match is the one case where statistics can actually be lost."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="gammel@example.com",
@@ -757,11 +662,6 @@ async def test_reconfigure_counts_a_meter_with_an_unresolved_unit_as_present(
 ):
     """A meter Brunata reported but whose unit code did not resolve is still on
     the wall.
-
-    api/parse.py drops it from the parsed result so it cannot become an entity
-    carrying a raw number as its unit, and it names it in the parse report
-    instead. Reading only the parsed meters here would call it gone and block a
-    move that was legitimate.
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -793,14 +693,7 @@ async def test_reconfigure_counts_a_meter_with_an_unresolved_unit_as_present(
 async def test_reconfigure_refuses_an_address_another_entry_already_has(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """Home Assistant does not stop a unique_id from being reused.
-
-    It writes the value, logs "Unique id of config entry ... changed to ...
-    which is already in use", and leaves two entries claiming the same account.
-    Nothing in this integration can undo that, so the address is checked
-    against the other entries before anything is written — and before the
-    login, since the answer needs no network at all.
-    """
+    """Home Assistant does not stop a unique_id from being reused."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="gammel@example.com",
@@ -836,11 +729,6 @@ async def test_reconfigure_moving_still_checks_the_password(
 ):
     """An entry with no devices yet has no meters to compare, and that must not
     turn into "accept whatever was typed".
-
-    The meter listing is also the login. Skipping it when there is nothing to
-    compare would write an unverified password to the entry, and the next poll
-    would open the re-authentication dialog for a change the user was just told
-    had succeeded.
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -904,10 +792,6 @@ async def test_reconfigure_closes_the_client_after_listing_meters(
     """The meter listing builds its own client, which owns an httpx session.
     Without the close, every attempt at moving an address leaks one for the
     life of the process.
-
-    The address is refused here on purpose. A successful move reloads the
-    entry, the reload builds a second client of its own, and the counter could
-    then no longer say anything about the one the listing owned.
     """
     entry = MockConfigEntry(
         domain=DOMAIN,

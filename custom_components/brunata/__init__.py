@@ -31,64 +31,26 @@ PLATFORMS: list[Platform] = [Platform.SENSOR]
 
 type BrunataConfigEntry = ConfigEntry[BrunataDataUpdateCoordinator]
 
-# The poll lands somewhere in 59:15-59:44, so every install has at least 16
-# seconds left before the hour rolls over. That margin is for the request
-# itself to finish, not for a retry — there is none. Measured round trips are
-# 0.2-1.6 s, so it is ample for the ordinary case.
-#
-# Sixteen and not fifteen on purpose: it has to stay longer than
-# REQUEST_TIMEOUT, so a request started at the last possible second and running
-# into the timeout still ends inside the hour. A poll that has to log in first
-# makes three more requests and has never fitted that bound, at this window or
-# at the wider one before it. A reading that lands after the hour is booked by
-# Home Assistant in the following hour, which is the error this margin exists
-# to bound. Shorten the window further and that stops holding; shortening
-# REQUEST_TIMEOUT instead would only move the problem into the request.
-#
-# The spread is also what keeps installs off each other: 30 distinct poll
-# seconds rather than every instance hitting Brunata in the same one. That is
-# its only purpose — see async_should_poll() on why the schedule itself is
-# fixed.
-#
-# The spread must not push the last possible poll past 59:59.
-# _jittered_poll_time() carries seconds into minutes, so a spread that reaches
-# into the next minute would hand async_track_time_change() a minute of 60,
-# which is not a clock time and fails at registration — the integration would
-# load and then never poll.
-# test_the_poll_window_stays_inside_the_hour holds the three constants to that.
+# Each install polls once an hour at a fixed second between xx:59:15 and
+# xx:59:44, derived from its entry id. The 16 seconds left before the hour must
+# stay longer than REQUEST_TIMEOUT, so a reading lands in the hour it was polled.
 _POLL_WINDOW_BASE_MINUTE = 59
 _POLL_WINDOW_BASE_SECOND = 15
 _POLL_WINDOW_SPREAD_SECONDS = 30
 
-# How long to stay away after an HTTP 429 with no usable Retry-After.
-#
-# Deliberately under an hour rather than exactly one. _rate_limited_until is
-# set *after* the request has failed, so a full hour lands a fraction of a
-# second past the next scheduled tick — which is then skipped, and two hours
-# pass between polls instead of one. Home Assistant attributes consumption to
-# the hour it polled, so that silently books a reading an hour late: the exact
-# cost async_should_poll() explains the adaptive backoff was rolled back over.
-# Five minutes of slack is far more than the round trip needs and lets the
-# next tick through.
+# Pause after a 429 without a usable Retry-After. Under an hour, so the next
+# scheduled poll is not skipped.
 _RATE_LIMIT_DEFAULT_BACKOFF = timedelta(minutes=55)
 
-# And a ceiling on what Brunata can ask for. Retry-After is a number from the
-# network: without a cap, a header of 1e12 stops this integration polling for
-# thirty thousand years, and the only trace is one warning naming a date in the
-# year 33000. A day is far longer than any real rate limit and still recovers
-# on its own.
-#
-# Applied to the seconds, not to a finished timedelta — see the comment at the
-# call site in _async_update_data() for why that distinction is load-bearing.
+# Upper limit on the pause Brunata can ask for.
 _RATE_LIMIT_MAX_BACKOFF = timedelta(hours=24)
 
-# Connection failures in a row before the outage is logged as a warning, and
-# how often the warning is repeated while it lasts.
+# Failures in a row before a warning, and how often it is repeated.
 _FAILURES_BEFORE_WARNING = 3
 _FAILURE_WARNING_INTERVAL = timedelta(hours=24)
 
-# The 429 deadline per config entry. Kept in hass.data rather than on the
-# coordinator, because a failed setup builds a new coordinator on every retry.
+# The 429 deadline per config entry. In hass.data, because every setup retry
+# builds a new coordinator.
 _RATE_LIMITS_KEY = f"{DOMAIN}_rate_limited_until"
 
 
@@ -97,33 +59,17 @@ def _rate_limits(hass: HomeAssistant) -> dict[str, datetime]:
 
 
 def _entry_jitter_seconds(entry_id: str) -> int:
-    """Derive a stable second offset, inside the spread, from the entry_id.
-
-    The range is _POLL_WINDOW_SPREAD_SECONDS and is not written out here: a
-    number restated in prose stops matching the constant the moment someone
-    changes it, and nothing turns red.
-
-    Deterministic per config entry (stable across HA restarts and reloads),
-    so a given install always polls at the same wall-clock second — but
-    different installs land at different seconds, avoiding every instance
-    hitting Brunata's endpoint in the same one-second window.
-    """
+    """Return a stable offset within the poll window, derived from the entry id."""
     digest = hashlib.sha256(entry_id.encode()).hexdigest()
     return int(digest, 16) % _POLL_WINDOW_SPREAD_SECONDS
 
 
 def _jittered_poll_time(entry_id: str) -> tuple[int, int]:
-    """Return (minute, second) somewhere in the 59:15-59:44 window."""
+    """Return the (minute, second) this entry polls at."""
     total_second = _POLL_WINDOW_BASE_SECOND + _entry_jitter_seconds(entry_id)
     minute = _POLL_WINDOW_BASE_MINUTE + total_second // 60
     second = total_second % 60
     return minute, second
-
-# Nothing in this module touches the log level, and nothing should. An options
-# flow used to set it from a stored flag, duplicating Home Assistant's own
-# "Enable debug logging" button, which does the same job and adds a
-# downloadable log for the session. Point users at that button, or at a
-# `logger:` block in configuration.yaml when it has to survive a restart.
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: BrunataConfigEntry) -> bool:
@@ -137,19 +83,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: BrunataConfigEntry) -> b
     )
     coordinator = BrunataDataUpdateCoordinator(hass, entry, client)
 
-    # async_config_entry_first_refresh() converts a failed first refresh into
-    # ConfigEntryAuthFailed or ConfigEntryNotReady, and HA retries the latter
-    # with its own backoff. Both are allowed to bubble up.
     try:
         await coordinator.async_config_entry_first_refresh()
     except BaseException:
-        # Setup is being abandoned, so async_unload_entry will never run for
-        # this attempt — close the client here or every retry leaks one.
-        #
-        # BaseException, not Exception: asyncio.CancelledError is a
-        # BaseException, and cancellation is exactly what HA does to a setup
-        # still retrying when it shuts down. That path used to slip past this
-        # handler and leak the httpx client it had just built.
+        # Unload will not run for an abandoned setup, so close the client here.
+        # BaseException also covers cancellation at shutdown.
         await client.async_close()
         raise
 
@@ -161,12 +99,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: BrunataConfigEntry) -> b
             return
         await coordinator.async_refresh()
 
-    # Poll close to the new hour, jittered per config entry so installs don't
-    # all hit Brunata's endpoint in the same one-second window. Deterministic
-    # per entry_id (stable across restarts) rather than random per restart,
-    # so a given install's poll time stays predictable for debugging.
-    # DataUpdateCoordinator's update_interval would instead drift with
-    # whenever HA last started or the integration was last reloaded.
+    # On the wall clock rather than update_interval, which would drift with
+    # each restart.
     jitter_minute, jitter_second = _jittered_poll_time(entry.entry_id)
     entry.async_on_unload(
         async_track_time_change(
@@ -202,60 +136,13 @@ async def async_remove_config_entry_device(
 ) -> bool:
     """Decide whether a meter's device may be deleted.
 
-    Note what this does *not* control. The delete button on a device page is
-    shown as soon as an integration defines this function at all — it is a
-    property of the integration, not of the data. This function decides what
-    happens when the button is pressed: False makes Home Assistant refuse with
-    "Failed to remove device entry, rejected by integration", True deletes the
-    device and its entity. So every answer here is a decision about a click
-    somebody has already made.
+    Allowed only when the meter is provably gone: the last update succeeded,
+    Brunata reported meters at all, and this one is neither among them nor
+    skipped for an unresolved unit. A wrong yes deletes the entity and its
+    statistics; a wrong no can be fixed by deleting the config entry.
 
-    Without the function at all, a dismounted meter would stay in the device
-    registry forever — the entity goes unavailable, correctly, but the device
-    could not be removed short of deleting the whole config entry and setting
-    it up again. Meters are replaced every eight to ten years, so that is not
-    hypothetical.
-
-    **The rule: agree only when the meter is provably gone.** Absence from the
-    latest data is not proof on its own, because a meter can be missing from it
-    for three different reasons — see ParseReport. Two of them are answered
-    here:
-
-    * *Brunata reported nothing at all.* A payload with zero entries parses to
-      an empty dictionary and a perfectly successful update, at which point
-      every device this integration owns looks dismounted at once. This used to
-      be guarded with last_update_success alone, on the reasoning that a failed
-      update was the only way `data` could be empty. It is not: an empty
-      payload succeeds. raw_item_count is what distinguishes "Brunata listed
-      meters and this one was not among them" from "Brunata listed nothing".
-    * *The unit did not resolve.* api/parse.py drops such a meter so it cannot become
-      an entity carrying a raw code as its unit, but the meter is still on the
-      wall. It is counted as present here.
-
-    The cost of the first check is that an account whose meters have *all* been
-    dismounted at once, and which Brunata answers for with an empty list rather
-    than with dismounted entries, cannot delete them individually. That user
-    can still delete the config entry. Refusing a legitimate deletion is
-    recoverable; agreeing to a wrong one takes the entity and its long term
-    statistics with it, and that cannot be undone.
-
-    A failed update is likewise not a reason to allow anything: the coordinator
-    keeps the previous data, and it describes a poll that is no longer the
-    latest one.
-
-    runtime_data is read defensively for the same reason as in
-    async_unload_entry. Home Assistant's remove handler checks that the device
-    and entry exist, that removal is supported and that the integration
-    imports — but *not* that the entry is loaded, so this can run for an entry
-    that never set up, where a direct read raises AttributeError instead of
-    refusing cleanly.
-
-    Agreeing to a removal also forgets the meter id, so the sensor platform can
-    build the entity again if Brunata ever reports that meter again — see
-    known_meter_ids. Only ids we have just agreed to delete are forgotten. An
-    id whose entity is merely unavailable must stay, because that entity is
-    still registered and a second one with the same unique_id would be
-    rejected by the platform.
+    Agreeing also forgets the meter id, so the entity can be built again if
+    Brunata reports the meter later.
     """
     coordinator: BrunataDataUpdateCoordinator | None = getattr(
         entry, "runtime_data", None
@@ -284,8 +171,6 @@ async def async_remove_config_entry_device(
         )
         return False
 
-    # Meters Brunata still reports: the ones that parsed, plus the ones only
-    # skipped because their unit did not resolve this poll.
     present = set(coordinator.data or {}) | (
         coordinator.last_parse.unresolved_unit_meter_ids
     )
@@ -312,19 +197,8 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
     ) -> None:
         """Initialize."""
         self.client = client
-        # Meter ids the sensor platform has already built an entity for. Here
-        # rather than in a closure inside sensor.py, because
-        # async_remove_config_entry_device() has to take an id back out when
-        # the device and its entity are gone.
+        # Meter ids the sensor platform has built entities for in this run.
         self.known_meter_ids: set[str] = set()
-        # What the last successful poll's parse saw, beyond the meters it
-        # produced. A meter absent from `data` is not necessarily gone, and an
-        # empty `data` is not necessarily an empty account — see ParseReport,
-        # BrunataSensor.available and async_remove_config_entry_device().
-        #
-        # Starts empty with a raw count of zero, which is the honest state
-        # before the first poll: nothing has been reported, so nothing can be
-        # concluded.
         self.last_parse = ParseReport(frozenset(), 0)
         self._consecutive_failures = 0
         self._last_success: datetime | None = None
@@ -332,18 +206,14 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         super().__init__(
             hass,
             _LOGGER,
-            # Passed explicitly rather than picked up from the ContextVar: it
-            # is what lets the coordinator start the reauth flow when
-            # ConfigEntryAuthFailed is raised.
             config_entry=entry,
             name=DOMAIN,
-            # No update_interval: polling is driven by the wall-clock listener
-            # registered in async_setup_entry.
+            # No update_interval: async_setup_entry schedules the polls.
         )
 
     @property
     def _rate_limited_until(self) -> datetime | None:
-        """Set when Brunata answers 429. See async_should_poll()."""
+        """When polling may resume after a 429, or None."""
         return _rate_limits(self.hass).get(self.config_entry.entry_id)
 
     @_rate_limited_until.setter
@@ -374,21 +244,11 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
 
     @callback
     def async_should_poll(self, now: datetime) -> bool:
-        """Decide whether this scheduled tick is worth a request.
+        """Return False only while a 429 pause is running.
 
-        There is exactly one reason to stay quiet: Brunata answered 429 and
-        asked us to wait. That is the one status where retrying quickly is
-        actively harmful — the server has just said we are asking too much —
-        so it is honoured to the second. Every other tick polls.
-
-        An adaptive schedule was tried here and rolled back: after a run of
-        polls whose readings had not moved, it dropped to one poll every four
-        hours. It saved requests during quiet periods, but a reading arriving
-        in a skipped hour was recorded up to four hours late, and Home
-        Assistant attributes consumption to the hour it was *polled*, not the
-        hour Brunata dated it. Polling on the hour, every hour, keeps that
-        error bounded at one hour. Do not reintroduce the backoff without
-        deciding that trade differently on purpose.
+        Every other hour polls. A slower schedule would book readings in the
+        wrong hour, since Home Assistant counts consumption in the hour it was
+        polled.
         """
         if self._rate_limited_until is not None:
             if now < self._rate_limited_until:
@@ -397,9 +257,7 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
                     self._rate_limited_until,
                 )
                 return False
-            # Cleared here, and only here, so it expires where it is used
-            # rather than being reset by a successful update somewhere else.
-            # async_setup_entry() also reads it, but never clears it.
+            # Cleared only here. async_setup_entry() reads it but never clears it.
             self._rate_limited_until = None
 
         return True
@@ -409,28 +267,17 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         try:
             meters = await self.client.async_get_meters()
         except BrunataAuthError as err:
-            # Propagates so Home Assistant starts the re-authentication flow.
             raise ConfigEntryAuthFailed(str(err)) from err
         except BrunataConnectionError as err:
-            # Keep the previous values so a short outage doesn't blank the
-            # sensors and leave a gap in their statistics. On the very first
-            # refresh there is nothing to keep, so the failure is surfaced.
+            # Keep the previous values so the statistics get no gap.
             if self.data is not None:
                 self._log_connection_failure()
                 return self.data
             raise UpdateFailed(str(err)) from err
         except BrunataApiError as err:
             if err.status == 429:
-                # Capped in seconds, not by min()-ing two timedeltas. That
-                # version built the timedelta before it compared, so the cap
-                # never got a chance to apply: timedelta tops out at 999999999
-                # days, and any Retry-After at or above 8.64e13 seconds raised
-                # OverflowError right here — inside the very except block that
-                # exists to translate this error, so it escaped as an
-                # unexpected exception. api/http.py already rejects inf and nan; a
-                # finite number too large for a timedelta is the other half of
-                # the same guard, and it belongs here because how long we are
-                # willing to stay away is this module's decision.
+                # Capped in seconds before building the timedelta, which would
+                # otherwise overflow on a huge Retry-After.
                 wait = (
                     timedelta(
                         seconds=min(
@@ -449,9 +296,7 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
                 )
             raise UpdateFailed(str(err)) from err
 
-        # Only on the success path. A failed update leaves the previous report
-        # in place, the same way it leaves the previous data in place: the two
-        # are read together and must describe the same poll.
+        # Only on success, so last_parse always describes the same poll as data.
         self.last_parse = self.client.last_parse_report()
         if self._last_failure_warning is not None:
             _LOGGER.info(

@@ -127,12 +127,7 @@ async def _setup_with_meter(
 async def test_a_device_whose_meter_is_gone_can_be_removed(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """Home Assistant only offers the delete button when this function exists.
-
-    Without it, a meter Brunata has dismounted leaves a device that cannot be
-    removed by any means short of deleting the config entry and setting it up
-    again. Meters are replaced every eight to ten years, so it happens.
-    """
+    """Home Assistant only offers the delete button when this function exists."""
     entry, device = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -160,13 +155,7 @@ async def test_a_device_whose_meter_still_reports_cannot_be_removed(
 async def test_removing_a_device_lets_the_meter_come_back(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """Deleting the device has to let the entity be built again.
-
-    The sensor platform keeps the meter ids it has already created an entity
-    for, so it does not add a second one on every poll. That bookkeeping used
-    to live in a closure nobody else could reach, so a deleted device left its
-    id behind and the meter could never come back without reloading the entry.
-    """
+    """Deleting the device has to let the entity be built again."""
     entry, device = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -184,13 +173,7 @@ async def test_removing_a_device_lets_the_meter_come_back(
 async def test_a_meter_that_is_merely_gone_is_not_forgotten(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """The other half, and the trap in the obvious fix.
-
-    A meter absent from one payload still has its entity registered in Home
-    Assistant. Forgetting its id would have the platform create a second entity
-    with the same unique_id when the meter returns, which the platform rejects
-    outright. Only an id whose device has actually been deleted may be dropped.
-    """
+    """The other half, and the trap in the obvious fix."""
     entry, _ = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -206,18 +189,7 @@ async def test_a_meter_that_is_merely_gone_is_not_forgotten(
 async def test_nothing_is_removable_when_brunata_reported_no_meters_at_all(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """A payload with zero entries is a *successful* update with empty data.
-
-    Nothing in _parse_meters() raises for an empty list, so last_update_success
-    stays True and every device this integration owns looks dismounted at the
-    same moment. Guarding on last_update_success alone did not cover this,
-    which is what the raw item count is for.
-
-    The cost is stated in the hook's docstring and is deliberate: an account
-    whose meters are all gone at once, and which Brunata answers for with an
-    empty list, cannot delete them individually. Refusing a legitimate
-    deletion is recoverable; agreeing to a wrong one is not.
-    """
+    """A payload with zero entries is a *successful* update with empty data."""
     entry, device = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -237,14 +209,7 @@ async def test_nothing_is_removable_when_brunata_reported_no_meters_at_all(
 async def test_a_meter_skipped_for_an_unusable_unit_is_not_removable(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """It is missing from the payload, but it is not gone.
-
-    api/parse.py drops a meter whose unit did not resolve so it cannot become an
-    entity carrying a raw code as its unit — but the meter is still on the
-    wall, and Brunata is still listing it. Offering to delete it would take
-    the entity and its long term statistics with it for a fault that clears
-    itself on the next poll.
-    """
+    """It is missing from the payload, but it is not gone."""
     entry, device = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -267,12 +232,7 @@ async def test_a_meter_skipped_for_an_unusable_unit_is_not_removable(
 async def test_a_failed_update_leaves_the_previous_parse_report_alone(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """The report and the data are read together and must describe one poll.
-
-    On a failed update the coordinator keeps its previous data, so the report
-    it is compared against has to stay with it. Updating one and not the other
-    would let a stale meter list be judged against a fresh report.
-    """
+    """The report and the data are read together and must describe one poll."""
     entry, _ = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -314,15 +274,7 @@ async def test_nothing_is_removable_while_the_last_update_failed(
 async def test_no_device_is_removable_when_the_entry_is_not_loaded(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """Home Assistant does not require a loaded entry before calling the hook.
-
-    Its remove handler checks that the device exists, that the config entry
-    exists, that the entry supports device removal, and that the integration
-    imports — then calls this. Reading entry.runtime_data directly would raise
-    AttributeError for an entry that never set up or has since been unloaded,
-    which reaches the websocket handler as an unhandled exception instead of a
-    clean refusal.
-    """
+    """Home Assistant does not require a loaded entry before calling the hook."""
     entry, device = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -331,12 +283,7 @@ async def test_no_device_is_removable_when_the_entry_is_not_loaded(
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.NOT_LOADED
 
-    # The premise, asserted rather than assumed. Home Assistant deletes
-    # runtime_data after a successful unload, which is what makes a direct
-    # entry.runtime_data raise here. Without this line the test passes whether
-    # or not the guard exists: the meter is still in the coordinator's data, so
-    # a surviving runtime_data would reach the identifier check and return
-    # False for a completely different reason.
+    # The premise: Home Assistant removes runtime_data on unload.
     assert not hasattr(entry, "runtime_data")
 
     assert await async_remove_config_entry_device(hass, entry, device) is False
@@ -346,21 +293,7 @@ async def test_no_device_is_removable_when_the_entry_is_not_loaded(
 
 
 def test_the_poll_window_stays_inside_the_hour():
-    """The three constants have to be picked together, and nothing said so.
-
-    _jittered_poll_time() carries seconds into minutes: base second plus the
-    jitter, divided by sixty, added to the base minute. With the base second at
-    15 and the spread at 30 the last possible poll is 59:44. Widen the spread
-    to 60 and it becomes 60:14 — not a clock time. async_track_time_change()
-    rejects it, the listener is never registered, and the integration loads and
-    then simply never polls, with nothing in the log pointing at the cause.
-
-    Every jitter the spread can produce is walked rather than the sample real
-    entry ids happen to give, and _jittered_poll_time() is called rather than
-    its arithmetic restated here. Restating it would hold the constants to each
-    other while passing even if the function stopped carrying seconds into
-    minutes at all.
-    """
+    """The three constants have to be picked together, and nothing said so."""
     times = []
     for jitter in range(_POLL_WINDOW_SPREAD_SECONDS):
         with patch(
@@ -381,17 +314,7 @@ def test_the_poll_window_stays_inside_the_hour():
 async def test_polling_is_driven_by_the_wall_clock(
     hass: HomeAssistant, mock_brunata_client, freezer: FrozenDateTimeFactory
 ):
-    """The coordinator has no update_interval on purpose.
-
-    async_track_time_change ties polling to the wall clock at a per-entry
-    jittered (minute, second) in the 59:15-59:44 window, so it lands 16-45
-    seconds before each new hour no matter when Home Assistant last started or
-    the integration was last reloaded, while different installs land at
-    different seconds. The margin is for the request itself to finish inside
-    the hour — measured round trips are 0.2-1.6 s — not for a retry, of which
-    there is none. An update_interval would drift with the restart time
-    instead, and nothing in the suite noticed the difference until this test.
-    """
+    """The coordinator has no update_interval on purpose."""
     freezer.move_to("2026-08-27 10:00:00+00:00")
     entry = _entry(hass)
     jitter_minute, jitter_second = _jittered_poll_time(entry.entry_id)
@@ -404,9 +327,7 @@ async def test_polling_is_driven_by_the_wall_clock(
 
     calls_after_setup = mock_brunata_client.async_get_meters.call_count
 
-    # A different minute within the same hour is not on the schedule. Using
-    # a different minute (rather than one second earlier) avoids a flaky
-    # collision on the rare entry_id whose jittered second is 0.
+    # Another minute, not another second, in case the entry's second is 0.
     off_schedule = dt_util.utcnow().replace(
         hour=10, minute=jitter_minute - 1, second=jitter_second, microsecond=0
     )
@@ -459,14 +380,7 @@ async def test_unloading_stops_the_schedule(
 async def test_unchanged_readings_do_not_slow_the_schedule(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """The schedule is unconditional: every hour, whatever the payload said.
-
-    An adaptive backoff after a run of unchanged readings was tried and rolled
-    back — see async_should_poll(). It is cheap to reintroduce by accident, and
-    the cost is invisible in normal use: readings would still arrive, just
-    attributed to a later hour than the one they belong to. This test is what
-    makes that regression fail loudly instead of silently.
-    """
+    """The schedule is unconditional: every hour, whatever the payload said."""
     entry, _ = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -482,13 +396,7 @@ async def test_unchanged_readings_do_not_slow_the_schedule(
 async def test_a_rate_limit_is_honoured_to_the_second(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """429 is the one status where retrying quickly is actively harmful.
-
-    Brunata has just said we are asking too much, so Retry-After is obeyed
-    rather than treated as one more failed update. With an hourly schedule
-    this only bites when Brunata asks for longer than an hour — which is
-    exactly the case worth getting right.
-    """
+    """429 is the one status where retrying quickly is actively harmful."""
     entry, _ = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -508,17 +416,7 @@ async def test_a_rate_limit_is_honoured_to_the_second(
 async def test_a_rate_limit_without_retry_after_lets_the_next_tick_through(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """The default backoff must clear the next scheduled poll, not land past it.
-
-    The baseline is taken *before* the refresh on purpose. _rate_limited_until
-    is set after the request has failed, so the next tick — exactly one hour
-    after the tick that failed — is what has to be tested against. An earlier
-    version of this test anchored on dt_util.utcnow() after the refresh and
-    checked 30 and 61 minutes, which cannot see the boundary at all: with a
-    one-hour default the tick an hour later fell a fraction of a second short
-    and was skipped, so two hours passed between polls and a reading was
-    booked an hour late.
-    """
+    """The default backoff must clear the next scheduled poll, not land past it."""
     entry, _ = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -540,24 +438,7 @@ async def test_a_rate_limit_without_retry_after_lets_the_next_tick_through(
 async def test_a_rate_limit_longer_than_a_day_is_capped(
     hass: HomeAssistant, mock_brunata_client, mock_meter, retry_after, device_for_meter
 ):
-    """Retry-After is a number from the network.
-
-    Without a ceiling, a header of 1e12 stops this integration polling for
-    thirty thousand years, and the only trace is one warning naming a date in
-    the year 33000. A day is longer than any real rate limit and recovers on
-    its own.
-
-    The values above 8.64e13 are the ones that matter, and the reason the cap
-    is applied to the seconds rather than to a finished timedelta. timedelta
-    tops out at 999999999 days, so an earlier version — which built
-    timedelta(seconds=err.retry_after) and only then compared it against the
-    ceiling — raised OverflowError inside the except block that exists to
-    translate this error, and it escaped as an unexpected exception. api/http.py's
-    guard does not catch these: every one of them is finite.
-
-    1e12 is kept because it is the one that fits in a timedelta, so it would
-    pass either way. Alone, it could not tell the two versions apart.
-    """
+    """Retry-After is a number from the network."""
     entry, _ = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
@@ -627,14 +508,7 @@ async def test_other_errors_do_not_hold_the_schedule(
 async def test_setup_does_not_touch_the_log_level(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """Setting up must leave custom_components.brunata's level alone.
-
-    An options flow used to write it from a stored flag, duplicating Home
-    Assistant's own "Enable debug logging" button. The option was removed
-    rather than kept alongside it, and this test is what keeps it removed: a
-    reintroduction would make the button's effect depend on whether the entry
-    happened to reload afterwards.
-    """
+    """Setting up must leave custom_components.brunata's level alone."""
     logger = logging.getLogger("custom_components.brunata")
     original = logger.level
     try:
@@ -658,17 +532,7 @@ async def test_setup_does_not_touch_the_log_level(
 async def test_a_cancelled_setup_still_closes_the_client(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """asyncio.CancelledError is a BaseException, not an Exception.
-
-    Home Assistant cancels a setup that is still retrying when it shuts down,
-    and that path used to slip past the `except Exception` around the first
-    refresh — leaking the httpx client that had just been built, once per
-    attempt. The handler is `except BaseException` for exactly this.
-
-    The coordinator method is patched rather than the API mock, so the
-    cancellation lands in the same place a real one would without depending on
-    how DataUpdateCoordinator handles it on the way through.
-    """
+    """asyncio.CancelledError is a BaseException, not an Exception."""
     entry = _entry(hass)
 
     with patch.object(

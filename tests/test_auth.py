@@ -1,15 +1,4 @@
-"""Tests for BrunataAuth, the Keycloak login.
-
-This is the most fragile code in the integration: it drives a browser login
-flow by hand, depends on the shape of Keycloak's HTML and redirects, and runs
-against production on every single update. It previously had no coverage at
-all, so the two regressions it has already had — the SSO redirect being
-mistaken for a failure, and stale token expiry surviving a refresh — were both
-found in the field rather than in CI.
-
-The fake session below deliberately mimics only what the code actually touches
-on ``httpx.AsyncClient``: headers, cookies, get() and post().
-"""
+"""Tests for BrunataAuth, the Keycloak login."""
 
 import time
 
@@ -34,10 +23,7 @@ LOGIN_FORM_HTML = (
     '<input name="username"><input name="password"></form></body></html>'
 )
 
-# What Brunata's token endpoint reports as the access token's lifetime. Measured
-# rather than assumed: a debug log from 30 August 2026 shows the client renewing
-# via the refresh token on every second hourly poll and skipping it on the
-# others, which puts the real lifetime between 46 and 104 minutes.
+# Access token lifetime. Measured from a live log: between 46 and 104 minutes.
 TOKEN_LIFETIME_SECONDS = 3600
 
 TOKEN_RESPONSE = {
@@ -142,17 +128,7 @@ async def test_usable_token_skips_the_network_entirely():
 
 
 async def test_the_authorization_header_carries_the_token_type_keycloak_sent():
-    """The header pairs the token with its type, and the type is not a constant.
-
-    _store_tokens() reads token_type off the response and falls back to
-    "Bearer" only when it is absent, so that is the one place the name
-    belongs. Writing it into the header instead would send "Bearer" on a token
-    Keycloak had typed differently, every request would come back 401, and
-    nothing in the log would say why.
-
-    Nothing held that in place: hardcoding "Bearer" in async_authorization()
-    left every other test in this file and in test_api.py green.
-    """
+    """The header pairs the token with its type, and the type is not a constant."""
     http = FakeHttpClient()
     auth = make_auth(http, access_token="still-good", expires_at=time.time() + 300)
     auth._token_type = "DPoP"
@@ -207,13 +183,7 @@ async def test_rejected_refresh_token_falls_back_to_full_login():
 
 @pytest.mark.parametrize("status", [403, 429, 500, 503])
 async def test_a_refresh_refused_by_brunata_does_not_fall_back_to_a_login(status):
-    """Bot protection, a rate limit or an outage at Brunata.
-
-    A full login would meet the same answer three requests later, and for 429
-    it would ask again the moment Brunata said to wait. So the attempt ends
-    here, as a BrunataApiError the coordinator retries, and the refresh token
-    is kept for the next poll.
-    """
+    """Bot protection, a rate limit or an outage at Brunata."""
     http = FakeHttpClient(token_posts=[FakeResponse(status_code=status, json_data={})])
     auth = make_auth(http, refresh_token="still-good")
 
@@ -238,13 +208,7 @@ async def test_a_rate_limited_refresh_carries_retry_after():
 
 
 async def test_live_sso_session_is_not_an_auth_failure():
-    """Regression test.
-
-    When a Keycloak SSO session is still alive, the authorize request is
-    redirected straight to the redirect URI carrying ?code=... and no login
-    form is rendered. Treating the missing form as a failure raised an auth
-    error and prompted the user to re-enter credentials that were perfectly
-    valid — precisely on the 401-retry path this code exists to serve."""
+    """Regression test."""
     http = FakeHttpClient(
         authorize=_authorize_with_sso_redirect("sso-123"), token_posts=[_token_ok()]
     )
@@ -286,24 +250,12 @@ async def test_normal_login_posts_credentials_and_exchanges_the_code():
         "http://online.brunata.com/iam/login-actions/authenticate?session_code=abc",
         # Brunata's host over https, but a port nothing there listens on.
         "https://online.brunata.com:8443/iam/login-actions/authenticate?session_code=abc",
-        # Relative. Reaches httpx as a URL with no host, where it raises
-        # httpx.InvalidURL — which http.async_request() deliberately does
-        # not translate, so it would arrive as a traceback instead of this.
+        # Relative: no host.
         "/iam/login-actions/authenticate?session_code=abc",
     ],
 )
 async def test_a_login_form_pointing_elsewhere_never_sees_the_password(action):
-    """The action attribute decides where the password goes.
-
-    Keycloak writes it into the page, and nothing downstream reads it before it
-    is used: the Location check runs on the *answer* to the credential POST, so
-    by then the password has already left. An action that is not Brunata's has
-    to be refused before the request, not after it.
-
-    BrunataApiError, not BrunataAuthError, for the same reason as the missing
-    form: the password was never wrong, so a reauth dialog would ask for one
-    that already works.
-    """
+    """The action attribute decides where the password goes."""
     html = (
         '<html><body><form id="kc-form-login" '
         f'action="{action}" method="post"></form></body></html>'
@@ -342,13 +294,7 @@ async def test_force_clears_sso_cookies_and_skips_refresh():
 
 @pytest.mark.parametrize("status", [200, 400, 401])
 async def test_wrong_credentials_raise_auth_error(status):
-    """Keycloak re-renders the form instead of redirecting.
-
-    200 is what it has been seen to answer with. 400 and 401 stay credential
-    errors too: which status Keycloak renders the form with is not documented
-    anywhere this code has read, and only statuses that cannot carry that
-    answer are taken out — see the test below.
-    """
+    """Keycloak re-renders the form instead of redirecting."""
     http = FakeHttpClient(
         authorize=_authorize_with_form(),
         form_post=FakeResponse(status_code=status, text=LOGIN_FORM_HTML),
@@ -363,13 +309,7 @@ async def test_wrong_credentials_raise_auth_error(status):
 
 @pytest.mark.parametrize("status", [403, 404, 429, 500, 503])
 async def test_a_failing_credential_post_is_not_a_credentials_error(status):
-    """Bot protection, a moved address, a rate limit or an outage at Brunata.
-
-    None of them says the password is wrong. As a BrunataAuthError each one
-    opened the reauth dialog and asked for a password that already worked;
-    as a BrunataApiError the coordinator retries at the next poll, and for 429
-    holds back as Brunata asked.
-    """
+    """Bot protection, a moved address, a rate limit or an outage at Brunata."""
     http = FakeHttpClient(
         authorize=_authorize_with_form(),
         form_post=FakeResponse(status_code=status, text="<html>blocked</html>"),
@@ -385,11 +325,7 @@ async def test_a_failing_credential_post_is_not_a_credentials_error(status):
 
 
 async def test_a_rate_limited_credential_post_carries_retry_after():
-    """The coordinator's pause is only as good as the number it is given.
-
-    Without Retry-After on the error, a 429 during a login falls back to the
-    default pause instead of the one Brunata asked for.
-    """
+    """The coordinator's pause is only as good as the number it is given."""
     http = FakeHttpClient(
         authorize=_authorize_with_form(),
         form_post=FakeResponse(status_code=429, headers={"Retry-After": "120"}),
@@ -441,13 +377,7 @@ async def test_a_refused_code_exchange_is_not_a_credentials_error(status):
 
 
 async def test_missing_login_form_is_not_a_credentials_error():
-    """No form and no code means the flow itself changed shape.
-
-    It must not be a BrunataAuthError: that becomes ConfigEntryAuthFailed and
-    opens a reauth dialog, so the user is asked to re-enter a password that was
-    never wrong — and the next attempt fails in exactly the same place. A
-    BrunataApiError becomes UpdateFailed, which retries and says what broke.
-    """
+    """No form and no code means the flow itself changed shape."""
     http = FakeHttpClient(
         authorize=FakeResponse(url=AUTHORIZE_URL, text="<html></html>")
     )
@@ -473,12 +403,7 @@ async def test_unexpected_redirect_target_is_not_a_credentials_error():
 
 
 async def test_an_unexpected_redirect_is_reported_without_its_query():
-    """The message reaches the log and the diagnostics download.
-
-    Keycloak's own redirects carry a one-time session_code in the query, and
-    diagnostics files are attached to public issues. The address is kept so
-    the report still says where Keycloak sent the login; the query is not.
-    """
+    """The message reaches the log and the diagnostics download."""
     http = FakeHttpClient(
         authorize=_authorize_with_form(),
         form_post=FakeResponse(
@@ -534,19 +459,7 @@ async def test_token_endpoint_without_access_token_clears_state():
 
 @pytest.mark.parametrize("payload", [[], "an error page", 42, None])
 async def test_a_token_response_that_is_not_an_object_is_refused(payload):
-    """_payload() lets a body through that is not a JSON object.
-
-    It reads the status and looks for an error body, but a list, a string or a
-    bare null passes it untouched — and .get() on one of those raises
-    AttributeError, which is not a type either caller of _store_tokens()
-    catches. It escaped async_ensure_token(), escaped async_get_meters() and
-    reached the coordinator as an unexpected exception with a traceback.
-
-    Not far-fetched: a gateway, a captive portal or a bot-protection page can
-    answer 200 with perfectly valid JSON that is not the token object.
-    _async_ensure_lookup_tables() already makes this check on the locale
-    resource; the two tests below are what the type of error buys.
-    """
+    """_payload() lets a body through that is not a JSON object."""
     http = FakeHttpClient()
     auth = make_auth(http)
 
@@ -555,14 +468,7 @@ async def test_a_token_response_that_is_not_an_object_is_refused(payload):
 
 
 async def test_a_refresh_answered_with_the_wrong_shape_falls_back_to_a_full_login():
-    """The half that mattered.
-
-    The AttributeError escaped from inside _async_try_refresh() *before* the
-    return that gives up on the refresh token, so the browser login below never
-    ran. The same rejected token was replayed every hour, and only reloading
-    the entry broke out of it. BrunataApiError is caught there and means
-    "fall back", which is what the four requests below are.
-    """
+    """The half that mattered."""
     http = FakeHttpClient(
         authorize=_authorize_with_form(),
         form_post=_successful_form_post(),
@@ -585,10 +491,7 @@ async def test_a_token_exchange_answered_with_the_wrong_shape_clears_state():
     """The other caller. There is nothing left to fall back to here, so the
     same shape has to end the login with no half-stored token behind it —
     exactly what a response carrying no access token already does.
-
-    A BrunataApiError rather than a BrunataAuthError: the credentials were
-    accepted before this response arrived, so a reauth dialog would ask for a
-    password that already works."""
+    """
     http = FakeHttpClient(
         authorize=_authorize_with_form(),
         form_post=_successful_form_post(),
@@ -619,21 +522,7 @@ async def test_expiry_is_derived_from_expires_in_only():
 
 @pytest.mark.parametrize("expires_in", ["one hour", "", [], {}, True, False, float("inf")])
 async def test_an_unreadable_expires_in_does_not_escape_the_login(expires_in):
-    """_store_tokens() used to call float() on this directly.
-
-    A string that is not a number raised ValueError and a list raised
-    TypeError. Both callers catch only BrunataApiError around that call, so
-    either one went straight out of async_ensure_token(), out of
-    async_get_meters() and into the coordinator as an unexpected exception
-    rather than as a clean retry or reauth.
-
-    The right answer is the one an absent expires_in already gets: no usable
-    expiry, so the token is not reused and the next request logs in again.
-    That costs one login. The other way costs the update.
-
-    True and False are in the list because bool subclasses int, so `true`
-    would otherwise be read as a one-second lifetime.
-    """
+    """_store_tokens() used to call float() on this directly."""
     http = FakeHttpClient()
     auth = make_auth(http)
 
