@@ -1,9 +1,4 @@
-"""Test Brunata diagnostics.
-
-The point of diagnostics is that a user can attach it to an issue without
-having to think about what is in it. That only holds if the redaction is
-verified — a leaked password in a public GitHub issue is not recoverable.
-"""
+"""Test Brunata diagnostics."""
 
 from unittest.mock import AsyncMock
 
@@ -27,9 +22,7 @@ async def _setup(hass: HomeAssistant, mock_brunata_client, mock_meter):
     mock_brunata_client.async_get_meters = AsyncMock(
         return_value={"12345": mock_meter}
     )
-    # diagnostics.py asks the client for this rather than reading five private
-    # attributes off it; what the report may contain is decided in api/client.py, and
-    # tested there by test_client_diagnostics_reports_tokens_without_quoting_them.
+    # Content is tested in test_client_diagnostics_reports_tokens_without_quoting_them.
     mock_brunata_client.diagnostics.return_value = {
         "lookup_tables_loaded": True,
         "meter_types": ["Collector", "Radiator", "Water"],
@@ -46,14 +39,7 @@ async def _setup(hass: HomeAssistant, mock_brunata_client, mock_meter):
 async def test_diagnostics_for_an_entry_that_never_loaded(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """A report is needed most when the integration did not come up.
-
-    Without the defensive read of runtime_data, this is an AttributeError on
-    the download — a stack trace at the exact moment the user is trying to
-    tell us what went wrong. The `loaded` key is named rather than left out so
-    a reader can tell "the entry never set up" from "the report is missing a
-    section".
-    """
+    """A report is needed most when the integration did not come up."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={"email": "test@example.com", "password": "password123"},
@@ -88,11 +74,7 @@ async def test_diagnostics_redacts_the_credentials(
 async def test_diagnostics_reports_the_client_state_verbatim(
     hass: HomeAssistant, mock_brunata_client, mock_meter
 ):
-    """The api section is whatever BrunataApiClient.diagnostics() returned.
-
-    That the tokens themselves never appear in it is the client's guarantee and
-    is tested there; what matters here is that this module passes the report
-    through and does not go looking for anything else on its own."""
+    """The api section is whatever BrunataApiClient.diagnostics() returned."""
     entry = await _setup(hass, mock_brunata_client, mock_meter)
 
     result = await async_get_config_entry_diagnostics(hass, entry)
@@ -106,12 +88,6 @@ async def test_diagnostics_reports_the_http_status_of_the_last_failure(
 ):
     """Separately from the message, so a report can be read without parsing
     prose: 429 means back off, 500 means Brunata is having a bad day.
-
-    Note what this exercises. The coordinator never holds the api package's own exception —
-    _async_update_data() raises UpdateFailed(...) from err, so last_exception
-    is the translated one and ours is its __cause__. Reading .status off
-    last_exception directly returns None every time, which is what the first
-    version of this did and what this test caught.
     """
     entry = await _setup(hass, mock_brunata_client, mock_meter)
     coordinator = entry.runtime_data
@@ -165,10 +141,6 @@ async def test_diagnostics_redacts_the_meter_number(
 ):
     """The meter number identifies a device at an address. Redacted rather
     than dropped, so the field stays in the report while the number does not.
-
-    The substituted value is a fixed string, which is what the first assertion
-    pins: two meters are indistinguishable in a report, so nothing may be
-    built on reading a changed number out of one.
     """
     entry = await _setup(hass, mock_brunata_client, mock_meter)
 
@@ -207,10 +179,6 @@ async def test_diagnostics_reports_what_the_parse_dropped(
 ):
     """A sensor that stopped updating without going unavailable has exactly one
     explanation, and this is where a bug report carries it.
-
-    raw_item_count next to meter_count says how much of the payload was
-    dropped; a zero raw count is the separate fault of Brunata reporting
-    nothing at all.
     """
     entry = await _setup(hass, mock_brunata_client, mock_meter)
 
