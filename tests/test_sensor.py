@@ -47,12 +47,7 @@ def _make_entity(coordinator, meter):
 
 
 async def _restore(entity, last_state, last_extra=None):
-    """Run async_added_to_hass() against a given previous state.
-
-    Both halves of the restore are patched: the state carries the value and the
-    reading date, the extra data carries the meter number and mounting date the
-    decrease guard compares against.
-    """
+    """Run async_added_to_hass() against a given previous state."""
     with patch(
         "homeassistant.helpers.update_coordinator.CoordinatorEntity.async_added_to_hass",
         AsyncMock(),
@@ -67,17 +62,7 @@ async def _restore(entity, last_state, last_extra=None):
 async def test_a_reported_meter_becomes_a_consumption_sensor(
     hass: HomeAssistant, mock_brunata_client, mock_meter
 ):
-    """Setting the entry up turns the one meter Brunata reports into an entity.
-
-    Found by unique id through the entity registry, the same way
-    _setup_reading_time() below finds its own entity, rather than by scanning
-    the state machine for an entity id that ends in "_consumption". The entity
-    id follows the friendly name and moves whenever the meter's placement label
-    changes in Brunata Online; the unique id is the string Home Assistant hangs
-    the entity's long term statistics on and must never move. Asserting on the
-    one that is allowed to change is how a renamed meter would fail this test
-    for no reason — or, worse, pass it by matching some other entity.
-    """
+    """Setting the entry up turns the one meter Brunata reports into an entity."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={"email": "test@example.com", "password": "password123"},
@@ -224,11 +209,7 @@ async def test_sensor_unit_is_normalised(mock_meter):
 async def test_sensor_allocator_unit_is_passed_through_verbatim(mock_meter):
     """Heat cost allocators report "units", which has no Home Assistant
     equivalent and is passed straight through.
-
-    The casing must be preserved exactly as Brunata sends it. Normalising it
-    would change native_unit_of_measurement on existing entities, which Home
-    Assistant treats as a unit change on a TOTAL_INCREASING sensor and which
-    forces users to migrate or discard their long term statistics."""
+    """
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
     mock_meter = replace(mock_meter, meter_type="Radiator", meter_type_code=1)
@@ -238,8 +219,7 @@ async def test_sensor_allocator_unit_is_passed_through_verbatim(mock_meter):
         assert entity.native_unit_of_measurement == raw_unit
         assert entity.device_class is None
 
-    # A meter with no usable unit no longer reaches this module at all: api/parse.py
-    # drops it rather than filling one in. See
+    # A meter without a usable unit never gets here; see
     # test_a_meter_whose_unit_cannot_be_resolved_is_skipped in test_api.py.
 
 
@@ -250,9 +230,7 @@ async def test_sensor_display_precision_comes_from_the_api(mock_meter):
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
 
-    # The meter type is not part of this: only the unit and Brunata's own
-    # decimals reach suggested_display_precision. kWh is here because UNIT_MAP
-    # can express it, not because any meter type reaching this code reports it.
+    # Only the unit and decimals decide the precision, not the meter type.
     for raw_unit, decimals in (("m3", 3), ("kWh", 2)):
         entity = _make_entity(
             coordinator,
@@ -265,9 +243,7 @@ async def test_sensor_display_precision_falls_back_to_the_unit(mock_meter):
     """decimals is optional. Without it the unit decides, so a meter Brunata
     describes incompletely still gets a sensible number of digits rather than
     none at all.
-
-    This is display-only either way: native_value and Long Term Statistics keep
-    the full float."""
+    """
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
 
@@ -291,10 +267,6 @@ async def test_sensor_display_precision_falls_back_to_the_unit(mock_meter):
 async def test_heat_cost_allocators_show_one_decimal(mock_meter, raw_unit, decimals):
     """Brunata sends decimals 0 for heat cost allocators, but the reading
     carries one decimal (110.9), so allocator units always show one.
-
-    decimals 0 is what Brunata sends; None is the case where it sends nothing.
-    Doprimo units stands for the vendor-specific spellings, which carry the
-    same marker as the plain units.
     """
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
@@ -385,11 +357,6 @@ async def test_sensor_reset_accepted_when_first_reading_arrives_late(mock_meter)
     1 January. Matching only 31 Dec / 1 Jan rejected those, and since the
     cached value is never lowered the sensor then stayed frozen at the
     pre-reset value for the rest of the year.
-
-    How often Brunata publishes a reading is set by its metering hardware and
-    varies with consumption. The rule under test does not depend on that — it
-    compares calendar years, not intervals — which is why a mid-January date is
-    accepted here.
     """
     mock_meter = replace(mock_meter, meter_type="Radiator", meter_type_code=1, unit="units")
 
@@ -444,10 +411,6 @@ async def test_january_window_still_applies_without_a_previous_date(mock_meter):
     """The fallback has to keep working. A state restored from before the
     reading date was recorded has no previous date to compare against, and
     that is exactly the case the window exists for.
-
-    17 January is outside the year rule — there is no previous year to be
-    later than — so accepting it can only be the window. Remove the window and
-    this reading is rejected and the sensor stays on 4820.
     """
     meter = replace(mock_meter, meter_type="Radiator", meter_type_code=1, unit="units")
 
@@ -467,18 +430,7 @@ async def test_january_window_still_applies_without_a_previous_date(mock_meter):
 
 
 async def test_an_undated_reading_does_not_reopen_the_january_window(mock_meter):
-    """An accepted reading without a date must not clear the year baseline.
-
-    _is_annual_reset() reads a missing _last_reading_day as "no baseline" and
-    falls back to the December/January window — the wider rule the calendar-year
-    comparison replaced. Overwriting the baseline with None on every accepted
-    reading meant one undated reading reopened that window for the rest of the
-    December and January it fell in, and a glitch dated 31 December was then
-    adopted as an annual reset.
-
-    The control below is the point of the test: the same glitch, without the
-    undated reading in front of it, is rejected.
-    """
+    """An accepted reading without a date must not clear the year baseline."""
     meter = replace(mock_meter, meter_type="Radiator", meter_type_code=1, unit="units")
 
     coordinator = MagicMock()
@@ -518,20 +470,12 @@ async def test_an_undated_reading_does_not_reopen_the_january_window(mock_meter)
 
 
 async def test_every_annually_reset_type_is_a_supported_type():
-    """The two sets number the same thing and live in different files.
-
-    ANNUAL_RESET_METER_TYPES is read off meter_type_code, which _parse_meters()
-    only ever sets for a code that passed SUPPORTED_METER_TYPES. A type in the
-    reset set but not the allowlist would therefore be a rule that can never
-    fire — dead, and misleading about which meters this integration handles.
-    """
+    """The two sets number the same thing and live in different files."""
     assert ANNUAL_RESET_METER_TYPES <= SUPPORTED_METER_TYPES
 
 
-# Every energy unit in Brunata's measurementUnit table, spelled exactly as the
-# table spells it. Issue #93 did not show which one a heat meter reports — the
-# allowlist dropped the meter before its unit was read — so all of them are
-# checked rather than one being picked.
+# Every energy unit in Brunata's table, as Brunata spells it. Issue #93 did not
+# show which one a heat meter reports.
 _BRUNATA_ENERGY_UNITS = (
     ("Wh", UnitOfEnergy.WATT_HOUR),
     ("kWh", UnitOfEnergy.KILO_WATT_HOUR),
@@ -552,10 +496,6 @@ async def test_heat_meter_in_an_energy_unit_is_an_energy_sensor(
 ):
     """A heat meter (meterType 6, issue #93) in any energy unit Brunata can
     send becomes an energy sensor that only counts up.
-
-    It is not reset once a year the way a heat cost allocator is: like water
-    and electricity it starts from zero only when the meter is replaced, which
-    _accept_reading() recognises on its own.
     """
     meter = replace(
         mock_meter,
@@ -587,12 +527,7 @@ async def test_heat_meter_in_btu_gets_the_cautious_default(mock_meter):
 
 
 async def test_january_window_is_not_consulted_once_a_date_is_known(mock_meter):
-    """The other half: with a baseline in hand, only the year rule applies.
-
-    Asserted on _is_annual_reset() directly, because _apply_latest_reading()
-    overwrites the baseline as soon as it accepts something — which is what
-    made the first version of the test above assert on the wrong moment.
-    """
+    """The other half: with a baseline in hand, only the year rule applies."""
     meter = replace(mock_meter, meter_type="Radiator", meter_type_code=1, unit="units")
     entity = _make_entity(MagicMock(), meter)
 
@@ -611,20 +546,7 @@ async def test_january_window_is_not_consulted_once_a_date_is_known(mock_meter):
 async def test_annual_reset_follows_the_code_not_the_resolved_name(
     mock_meter, meter_type
 ):
-    """meterType 1 is zeroed on 1 January whatever the lookup table calls it.
-
-    The rule used to match the substring "radiator" in the resolved name. That
-    name is a translation Brunata owns, fetched in the language api/const.py's LOCALE
-    asks for — so relabelling the entry, or ever changing the locale, would
-    have turned the rule off with nothing failing. And because the cached value
-    is never lowered, the rejected 1 January decrease would take every reading
-    for the rest of the year down with it: the sensor freezes at the pre-reset
-    value until the new period passes it, which for an allocator is a year of
-    wrong data.
-
-    "1" is in this list because it is what _lookup() falls back to when the
-    meter type code does not resolve at all. The unit gets no such fallback.
-    """
+    """meterType 1 is zeroed on 1 January whatever the lookup table calls it."""
     meter = replace(
         mock_meter, meter_type=meter_type, meter_type_code=1, unit="units"
     )
@@ -648,12 +570,7 @@ async def test_annual_reset_follows_the_code_not_the_resolved_name(
 
 
 async def test_a_water_meter_named_radiator_does_not_reset_annually(mock_meter):
-    """The other half of the same rule.
-
-    Matching on the name meant any meter whose label happened to contain
-    "radiator" inherited the new year exemption. The code decides, so a water
-    meter keeps its guard no matter what the table calls it.
-    """
+    """The other half of the same rule."""
     meter = replace(
         mock_meter, meter_type="Radiator", meter_type_code=2, unit="m3"
     )
@@ -677,12 +594,7 @@ async def test_a_water_meter_named_radiator_does_not_reset_annually(mock_meter):
 
 
 async def test_an_unidentified_meter_type_does_not_reset_annually(mock_meter):
-    """meter_type_code is None when the payload's meterType could not be read.
-
-    Nothing with an unreadable type reaches the sensor today — the allowlist
-    drops it in _parse_meters() — but the rule must fail closed anyway, the
-    same way SUPPORTED_METER_TYPES does with the same value.
-    """
+    """meter_type_code is None when the payload's meterType could not be read."""
     meter = replace(
         mock_meter, meter_type="Radiator", meter_type_code=None, unit="units"
     )
@@ -781,11 +693,6 @@ async def test_sensor_accepts_reset_when_mounting_date_changes(mock_meter):
 async def test_a_missing_identifier_is_not_a_replacement(mock_meter, missing):
     """A poll without a mounting date or meter number says nothing about which
     device is on the wall.
-
-    Compared with a plain !=, None against the stored value counted as a
-    change, so a fall in the same poll was accepted as a replacement. Under
-    TOTAL_INCREASING the return to the real value was then booked as
-    consumption — a false spike that cannot be removed from the statistics.
     """
     mock_meter = replace(mock_meter, meter_type="Water", meter_type_code=2, unit="m3")
 
@@ -811,9 +718,6 @@ async def test_a_missing_identifier_is_not_a_replacement(mock_meter, missing):
 async def test_an_accepted_reading_without_identifiers_keeps_the_baseline(mock_meter):
     """An increase is accepted whatever it carries, but a missing meter number
     or mounting date must not replace the stored one.
-
-    Overwriting the baseline with None would leave a later, real replacement
-    nothing to be compared against, and it would be rejected as a glitch.
     """
     mock_meter = replace(
         mock_meter, meter_type="Water", meter_type_code=2, unit="m3", meter_no="M12345"
@@ -899,10 +803,7 @@ async def test_sensor_restores_last_state_before_coordinator_has_data(
     """A restarted/reloaded sensor must restore its last reading and stay
     available even if the coordinator has not delivered a fresh reading yet —
     this is the exact gap async_added_to_hass()'s restore closes."""
-    # has_entity_name + the device name determine the generated entity_id: the
-    # device is "Water (12345)" and the entity name is "Consumption". Confirmed
-    # against a real run — if the device naming in __init__ changes, this
-    # string changes with it.
+    # Device "Water (12345)" + entity name "Consumption".
     entity_id = "sensor.water_12345_consumption"
     mock_restore_cache(
         hass,
@@ -996,16 +897,7 @@ def _replaced_pair(mock_meter):
 
 
 async def test_replacement_while_restarted_is_still_a_replacement(mock_meter):
-    """The bug this restore closes.
-
-    __init__ reads meter_no and mounting_date from whatever the coordinator
-    holds at the moment the entity is created. After a swap that happened while
-    Home Assistant was down, that is already the *new* meter — so the restored
-    high value, the incoming near-zero value and two unchanged-looking metadata
-    fields add up to something indistinguishable from a glitch. The reset was
-    rejected, and rejected again every hour, until the new meter passed the old
-    one's final reading. For a water meter that is years.
-    """
+    """The bug this restore closes."""
     old, new = _replaced_pair(mock_meter)
 
     coordinator = MagicMock()
@@ -1078,12 +970,7 @@ async def test_unusable_extra_data_leaves_the_init_baseline_alone(mock_meter, st
     assert entity._mounting_date == new.mounting_date
 
 
-# --- what counts, and what merely measures --------------------------------
-#
-# _is_cumulative_unit() takes two strings and returns a bool. Testing it here,
-# rather than only through an entity, is what lets the odd corners of Brunata's
-# unit table be covered without building a meter that carries them: a unit
-# string on its own claims nothing about which meter it arrived on.
+# --- _is_cumulative_unit() -------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -1104,9 +991,7 @@ def test_a_mapped_unit_counts_up_whatever_brunata_spelled_it(canonical):
 @pytest.mark.parametrize(
     ("raw_unit", "expected"),
     [
-        # Every allocator spelling carries the same marker. Brunata's table has
-        # twenty of them; three are enough to show the marker is what matches
-        # rather than the vendor name.
+        # Three of Brunata's twenty allocator spellings.
         ("units", True),
         ("Doprimo units", True),
         ("VVME87 units", True),
@@ -1115,10 +1000,7 @@ def test_a_mapped_unit_counts_up_whatever_brunata_spelled_it(canonical):
         ("Dal", False),
         ("Btu", False),
         ("m³ per hour", False),
-        # Entries from the parts of the table this integration never sees,
-        # because api/parse.py filters on meter type before a unit is read at all.
-        # They are here to pin this function's behaviour on any string, not to
-        # suggest a supported meter could arrive carrying one.
+        # Units no supported meter reports; any string must get an answer.
         ("°C", False),
         ("%", False),
         ("ppm", False),
@@ -1160,11 +1042,6 @@ async def test_state_class_follows_whether_the_unit_accumulates(
 ):
     """That the entity wires itself to _is_cumulative_unit(), on units a water
     meter could actually arrive with.
-
-    Every unit here is a real entry in Brunata's table. Temperature and the
-    rest of the instrument units are covered against the function above
-    instead: putting them on this meter would depict a payload Brunata cannot
-    send, and a test fixture gets read as a reading months later.
     """
     entity = _make_entity(MagicMock(), replace(mock_meter, unit=raw_unit))
 
@@ -1184,14 +1061,7 @@ async def test_every_meter_keeps_a_state_class(mock_meter, raw_unit):
 
 
 async def test_an_unrecognised_measuring_unit_is_allowed_to_fall(mock_meter):
-    """The fallback behaviour for a unit outside water, energy and allocators.
-
-    Dal is decalitres — a volume, so a water meter could carry it, and the one
-    entry in Brunata's table that would actually reach this branch. Home
-    Assistant has no constant for it, so the guard is off and the value follows
-    whatever Brunata reports, including downwards. That is the cost of the
-    conservative default, and it is why the reading is not summed either.
-    """
+    """The fallback behaviour for a unit outside water, energy and allocators."""
     meter = replace(mock_meter, unit="Dal")
 
     coordinator = MagicMock()
@@ -1271,10 +1141,8 @@ async def test_rejected_decrease_is_logged_once_per_run(mock_meter, caplog):
 
 # --- reset dates other than 1 January -------------------------------------
 #
-# Issue #88: an account whose heat cost allocators are zeroed on 1 June. The
-# calendar-year rule cannot see that reset, so the sensor asks Brunata for its
-# own daily consumption over the fall. The readings below are the ones in the
-# issue: 761 on 31 May, 0 on 1 June.
+# Issue #88: allocators zeroed on 1 June. Readings from the issue: 761 on
+# 31 May, 0 on 1 June.
 
 
 @pytest.mark.parametrize(
@@ -1462,11 +1330,7 @@ async def test_a_water_meter_that_falls_is_not_asked_about(
     coordinator.client.async_get_daily_consumption.assert_not_awaited()
 
 
-# --- placement -----------------------------------------------------------
-#
-# placement is the customer-assigned location label from Brunata's own UI
-# (e.g. "Bathroom (Cold)"), fetched separately from the reading itself and
-# absent whenever the meter has none set.
+# --- placement (the customer's label in Brunata Online) -------------------
 
 async def test_sensor_device_name_uses_placement_when_present(mock_meter):
     """When a placement is available, the device name leads with it, so the
@@ -1490,14 +1354,7 @@ async def test_sensor_device_name_falls_back_without_placement(mock_meter):
 
 
 async def test_sensor_device_carries_the_serial_and_a_link_to_the_portal(mock_meter):
-    """The device page shows the meter number and links to Brunata Online.
-
-    The serial is redacted in diagnostics.py, and that is not a contradiction:
-    the redaction is about publishing the number in a public issue, not about
-    showing an owner their own meter. The link points at the account root
-    rather than the readings page, because REFERER_URL is a request header and
-    reusing it here would overload what that constant means.
-    """
+    """The device page shows the meter number and links to Brunata Online."""
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
     entity = _make_entity(coordinator, mock_meter)
@@ -1524,12 +1381,7 @@ async def test_sensor_extra_state_attributes_omit_placement_when_absent(mock_met
 
 
 async def test_sensor_placement_follows_later_updates(mock_meter):
-    """Relabelling a meter in Brunata's UI has to reach the attribute.
-
-    placement is read from the coordinator on every poll, so it must be
-    refreshed in _apply_latest_reading() and not only captured in __init__ —
-    otherwise a renamed meter keeps its old label until the entry is reloaded.
-    """
+    """Relabelling a meter in Brunata's UI has to reach the attribute."""
     meter = replace(mock_meter, placement="Living room")
     coordinator = MagicMock()
     coordinator.data = {"12345": meter}
@@ -1543,12 +1395,7 @@ async def test_sensor_placement_follows_later_updates(mock_meter):
 
 
 async def test_sensor_placement_updates_even_when_the_reading_is_rejected(mock_meter):
-    """A held-back reading must not hold back the label.
-
-    placement is metadata, not part of the reading, so it is applied before the
-    accept/reject decision. A meter whose reading is being rejected still
-    shows its current label while its value is deliberately frozen.
-    """
+    """A held-back reading must not hold back the label."""
     meter = replace(mock_meter, value=100.0, placement="Living room")
     coordinator = MagicMock()
     coordinator.data = {"12345": meter}
@@ -1605,18 +1452,7 @@ async def test_device_name_follows_a_relabelled_meter(
 async def test_device_model_follows_a_meter_type_that_resolves_later(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
-    """A meter type that could not be resolved has to stop showing a raw code.
-
-    Brunata sends the meter type as a number looked up in a table it serves.
-    api/parse.py falls back to the raw number when that lookup fails, deliberately:
-    the type reaches the device name and the `model` field on the device page
-    and nothing else, since every decision is made on meter_type_code.
-
-    That fallback was only half true. The name was rewritten whenever it
-    changed, but the model was written once when the entity was created and
-    never again, so a device that came up as "2" kept "2" as its model for the
-    life of the config entry — including after the table started answering.
-    """
+    """A meter type that could not be resolved has to stop showing a raw code."""
     meter = replace(mock_meter, meter_type="2", placement="Living room")
     mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": meter})
 
@@ -1664,10 +1500,6 @@ async def test_sensor_placement_is_cleared_when_it_disappears(mock_meter):
 async def test_a_meter_that_disappears_from_the_payload_goes_unavailable(mock_meter):
     """Brunata drops a dismounted meter, and _parse_meters() drops it again on
     dismountedDate, so it simply stops appearing in the coordinator's data.
-
-    Reporting it as unavailable is the honest answer. The alternative is a
-    device sitting in Home Assistant showing a final reading forever,
-    indistinguishable from a working meter.
     """
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
@@ -1682,20 +1514,7 @@ async def test_a_meter_that_disappears_from_the_payload_goes_unavailable(mock_me
 
 
 async def test_a_meter_skipped_for_an_unusable_unit_stays_available(mock_meter):
-    """Missing from the payload is not the same as gone.
-
-    api/parse.py drops a meter whose unit code did not resolve, so it cannot become
-    an entity carrying "8" where the user had "m³" — Home Assistant would treat
-    that as a different measurement and discard the statistics behind the old
-    one, permanently. But the meter is still on the wall.
-
-    Going unavailable for it would punch exactly the hole in Long Term
-    Statistics that test_a_failed_update_does_not_make_the_sensor_unavailable
-    refuses to punch, for the same kind of transient cause. The value stands,
-    the sensor stays available, and it resumes on the next poll that resolves.
-
-    If this test ever has to be loosened, that is the moment to think hard.
-    """
+    """Missing from the payload is not the same as gone."""
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
     coordinator.last_update_success = True
@@ -1737,15 +1556,6 @@ async def test_a_dismounted_meter_still_goes_unavailable(mock_meter):
 async def test_a_failed_update_does_not_make_the_sensor_unavailable(mock_meter):
     """This override exists to *ignore* coordinator.last_update_success, and
     that is the decision the test is here to hold.
-
-    CoordinatorEntity.available would go False on a failed update. For a meter
-    polled once an hour over a cloud API, a transient failure would then punch
-    a hole in the Long Term Statistics — and statistics cannot be backfilled
-    afterwards, so the hole is permanent. The meter still exists and the value
-    is still the last one Brunata reported; reading_date is what says how
-    fresh it is.
-
-    If this test ever has to be loosened, that is the moment to think hard.
     """
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
@@ -1792,14 +1602,7 @@ async def test_availability_survives_a_coordinator_with_no_data_yet(mock_meter):
 
 
 async def test_transmitting_is_cleared_when_the_meter_disappears(mock_meter):
-    """`transmitting` is a claim about the meter right now.
-
-    A dismounted meter is dropped from the payload, and the attribute used to
-    keep whatever it last said — "true" on a meter that was physically taken
-    off the wall. The reading is deliberately kept, because it is the last
-    thing the meter really registered and dropping it would put a hole in the
-    statistics; the claim about the present is not.
-    """
+    """`transmitting` is a claim about the meter right now."""
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
     coordinator.last_update_success = True
@@ -1811,10 +1614,7 @@ async def test_transmitting_is_cleared_when_the_meter_disappears(mock_meter):
     coordinator.data = {}
     entity._apply_latest_reading()
 
-    # Dropped from the attributes entirely rather than reported as None:
-    # extra_state_attributes only includes what it actually knows, so an
-    # unknown value has no key. Asserting `is None` on the key would raise
-    # KeyError, not fail — which is why the absence is asserted directly.
+    # An unknown value has no key at all.
     assert "transmitting" not in entity.extra_state_attributes
     assert entity.native_value == mock_meter.value
     assert entity.available is False
