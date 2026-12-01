@@ -28,7 +28,7 @@ from custom_components.brunata.api.const import (
     REFERER_URL,
     SUPPORTED_METER_TYPES,
 )
-from custom_components.brunata.api.http import _payload
+from custom_components.brunata.api.http import _payload, async_request
 from custom_components.brunata.api.parse import _parse_daily_consumption, _parse_meters
 
 
@@ -882,10 +882,8 @@ async def test_request_failures_become_a_connection_error(error):
         async def request(self, method, url, **kwargs):
             raise error
 
-    client = BrunataApiClient("user@example.com", "s3cret", FakeHttp())
-
     with pytest.raises(BrunataConnectionError):
-        await client._async_request("GET", "https://example.invalid")
+        await async_request(FakeHttp(), "GET", "https://example.invalid")
 
 
 async def test_a_url_we_built_wrong_is_not_disguised_as_a_network_problem():
@@ -901,10 +899,8 @@ async def test_a_url_we_built_wrong_is_not_disguised_as_a_network_problem():
         async def request(self, method, url, **kwargs):
             raise httpx.InvalidURL("not a url")
 
-    client = BrunataApiClient("user@example.com", "s3cret", FakeHttp())
-
     with pytest.raises(httpx.InvalidURL):
-        await client._async_request("GET", "not a url")
+        await async_request(FakeHttp(), "GET", "not a url")
 
 
 async def test_the_browser_headers_reach_the_http_client(hass):
