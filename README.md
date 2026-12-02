@@ -6,10 +6,10 @@ The **Brunata Integration** for Home Assistant allows you to monitor your Brunat
 
 Built for [Brunata Online](https://online.brunata.com) accounts. If Brunata Online is available in your country, this integration is expected to work.
 
+If the integration is useful to you, a ⭐ on [GitHub](https://github.com/MSL-DA/brunata_online) is appreciated.
+
 > [!IMPORTANT]
 > This is a community integration and is **not** affiliated with or supported by Brunata.
-
-If the integration is useful to you, a ⭐ on [GitHub](https://github.com/MSL-DA/brunata_online) is appreciated.
 
 ---
 
