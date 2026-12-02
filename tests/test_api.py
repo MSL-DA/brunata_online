@@ -1,11 +1,4 @@
-"""Tests for the API layer's response handling.
-
-These paths decide whether a user sees stale-but-working sensors, a temporary
-failure, or a re-authentication prompt. They previously lived inside the
-coordinator alongside the fetch logic and had no coverage at all, which is how
-the 429 back-off ended up being dead code for months: it looked correct in
-review and nothing exercised it.
-"""
+"""Tests for the API layer's response handling."""
 
 from datetime import date, datetime, timedelta, timezone
 
@@ -28,18 +21,12 @@ from custom_components.brunata.api.const import (
     REFERER_URL,
     SUPPORTED_METER_TYPES,
 )
-from custom_components.brunata.api.http import _payload
+from custom_components.brunata.api.http import _payload, async_request
 from custom_components.brunata.api.parse import _parse_daily_consumption, _parse_meters
 
 
 def _mark_logged_in(client, *, token="T", token_type="Bearer"):
-    """Give the client a token good for the next five minutes.
-
-    The tokens live on BrunataAuth rather than on the client, so a test that
-    only needs to get past the login check reaches through to it here instead
-    of in nine separate places. What BrunataAuth itself does is tested in
-    test_auth.py.
-    """
+    """Give the client a token good for the next five minutes."""
     client._auth._access_token = token
     client._auth._token_type = token_type
     client._auth._expires_at = time.time() + 300
@@ -58,17 +45,9 @@ class FakeResponse:
         return self._json_data
 
 
-# Brunata's two lookup tables, transcribed in full from a debug log of a live
-# account on 3 September 2026. The payload carries indices into these; the
-# names and units the user ends up seeing come from here.
-#
-# They are reproduced whole, and with their oddities intact, because a fixture
-# that says "this is what Brunata sends" gets read as a reading months later.
-# An earlier version had eight invented entries with "Energy" at index 3. That
-# was a guess, and it was wrong — energy is 6.
-#
-# Reserved slots are None, exactly as Brunata sends them: 7 of the 28 meter
-# types and 34 of the 96 units are unused.
+# Brunata's two lookup tables, copied in full from a live account's debug log
+# (3 September 2026), empty slots and trailing spaces included. Do not invent
+# entries here.
 METER_TYPES = [
     "Collector",             # 0
     "Radiator",              # 1  heat cost allocator
@@ -100,11 +79,8 @@ METER_TYPES = [
     "RME95",                 # 27
 ]
 
-# Written as index -> name so the 34 reserved slots do not have to be counted
-# out by hand. Index 8 is m³, which is what live water meters report, and
-# index 1 is units, which is what heat cost allocators report. kWh and units
-# each appear twice (7/16 and 1/12); that is Brunata's table, not a mistake
-# here, and it makes no difference because lookups go by index.
+# Index -> name. 8 is m³ (water), 1 is units (heat cost allocators). kWh and
+# units appear twice in Brunata's table.
 _MEASUREMENT_UNIT_NAMES = {
     0: "undefined", 1: "units", 2: "Wh", 3: "MWh", 4: "GJ", 5: "GCal",
     6: "Btu", 7: "kWh", 8: "m³", 9: "liter", 10: "°C", 11: "hours",
@@ -178,17 +154,11 @@ def test_error_statuses_raise_api_error(status, match):
         ({"Retry-After": "120"}, 120.0),
         ({"Retry-After": " 90 "}, 90.0),
         ({}, None),
-        # The HTTP-date form is deliberately not read: it needs Brunata's clock
-        # to agree with ours, and guessing wrong means waiting far too long or
-        # not at all. The caller falls back to a fixed hour instead.
+        # The HTTP-date form is not read.
         ({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, None),
         ({"Retry-After": "0"}, None),
         ({"Retry-After": "-5"}, None),
-        # float() accepts all three of these, and inf is greater than zero, so
-        # they used to pass straight through to timedelta(seconds=...) in the
-        # coordinator — which raises OverflowError from inside the very except
-        # block that exists to translate this error. See the docstring on
-        # _retry_after_seconds().
+        # float() accepts these; they would overflow timedelta.
         ({"Retry-After": "inf"}, None),
         ({"Retry-After": "Infinity"}, None),
         ({"Retry-After": "1e400"}, None),
@@ -323,19 +293,7 @@ def test_unparseable_reading_value_costs_one_meter_not_all_of_them(raw_value):
     "raw_value", ["NaN", "nan", "Infinity", "inf", "-inf", "1e400", float("nan")]
 )
 def test_a_non_finite_reading_value_is_dropped(raw_value):
-    """float() accepts every one of these, and none of them is a reading.
-
-    nan is the one that matters. Every comparison against it is false, so
-    `previous is None or value >= previous` takes it whenever there is no
-    previous value — the first poll after setup, or after a restart with
-    nothing to restore — and nan becomes the sensor's state. With a previous
-    value it goes the other way and is logged as a decrease that is neither a
-    replacement nor an annual reset, which is a warning about something that
-    never happened.
-
-    The other meter in the payload must survive either way, same as every
-    other bad-row test here.
-    """
+    """float() accepts every one of these, and none of them is a reading."""
     item = _meter_item("abc")
     item["latestReadingValue"] = raw_value
 
@@ -348,18 +306,7 @@ def test_a_non_finite_reading_value_is_dropped(raw_value):
 
 @pytest.mark.parametrize("raw_value", [True, False])
 def test_a_boolean_reading_value_is_dropped(raw_value):
-    """bool is a subclass of int, so float(True) is 1.0 and float(False) is 0.0.
-
-    Both are finite, so every check in _parse_value() passes and the meter gets
-    a reading of one or of zero. What happens next is the same split as for
-    nan above: with no previous value — first poll after setup, or a restart
-    with nothing to restore — _accept_reading() takes it and it becomes the
-    sensor's state. With a previous value it is a decrease, and the log gets a
-    warning about a reset that never happened.
-
-    _meter_type_code() and _expires_in_seconds() in the same module already
-    refuse bools by name; this is the third parser and was the one left out.
-    """
+    """bool is a subclass of int, so float(True) is 1.0 and float(False) is 0.0."""
     item = _meter_item("abc")
     item["latestReadingValue"] = raw_value
 
@@ -420,16 +367,7 @@ def test_a_null_meter_type_entry_falls_back_to_the_raw_code():
     of 96 units are reserved slots. Returning the None would put it straight
     into BrunataMeter.meter_type, and the sensor platform would die on
     meter_type.lower(), taking every entity with it.
-
-    The meter type falls back to the raw code, because that name only reaches
-    the device name and the model field: a device called "1" is ugly, visible,
-    and fixes itself the moment the table resolves again. The unit does not —
-    see the test below.
-
-    The unit code is set to one the table can answer. Left at the payload's
-    own "8", it lands on a reserved null slot in the unit table below, the
-    meter is skipped, and this test would be asserting the unit rule while
-    claiming to assert the type rule."""
+    """
     types = ["Collector", None, "Water"] + [None] * 25
     units = ["undefined", "units"] + [None] * 94
 
@@ -447,21 +385,7 @@ def test_a_null_meter_type_entry_falls_back_to_the_raw_code():
 
 @pytest.mark.parametrize("code", [21, 99, -1, "-1", -99, 8.0, "eight", None, ""])
 def test_a_meter_whose_unit_cannot_be_resolved_is_skipped(code):
-    """The unit gets no fallback, and that asymmetry is the whole point.
-
-    Home Assistant treats a changed unit on an existing sensor as a different
-    measurement and discards the long term statistics behind the old one. So a
-    meter carrying "99" where the user had "m³" does not lose a label — it
-    loses years of history, permanently. Skipping costs a pause the meter
-    recovers from by itself on the next poll that resolves.
-
-    Every value here is a way the table can fail to answer: past the end, a
-    reserved null slot, a negative index Python would otherwise read from the
-    wrong end of the list, a float, a non-number, and nothing at all.
-
-    If this test ever needs relaxing, that is the moment to think very hard
-    about what is being traded for what.
-    """
+    """The unit gets no fallback, and that asymmetry is the whole point."""
     units = ["undefined", "units"] + [None] * 94
 
     item = _meter_item("abc")
@@ -473,12 +397,7 @@ def test_a_meter_whose_unit_cannot_be_resolved_is_skipped(code):
 
 
 def test_a_meter_brunata_calls_undefined_is_skipped():
-    """Index 0 of the unit table is the literal string "undefined".
-
-    It resolves, so it is not caught by the test above — but it is Brunata
-    saying it has not stated a unit, which is the same position as a code that
-    does not resolve, and it gets the same answer. It used to become "units",
-    which is a claim nobody had read anywhere."""
+    """Index 0 of the unit table is the literal string "undefined"."""
     item = _meter_item("abc")
     item["unit"] = 0
 
@@ -511,13 +430,7 @@ def test_supported_meter_types_are_parsed(code):
 
 @pytest.mark.parametrize("code", [1, 2, 5, 6])
 def test_the_numeric_meter_type_is_carried_alongside_its_name(code):
-    """sensor.py decides the 1 January reset from this number.
-
-    The name next to it is a translation from Brunata's locale table, so a
-    rule matching on it would switch itself off the day the entry was
-    relabelled. Carried from the same value the allowlist check above was made
-    on, so the two cannot disagree.
-    """
+    """sensor.py decides the 1 January reset from this number."""
     item = _meter_item("abc")
     item["meterType"] = code
 
@@ -527,9 +440,7 @@ def test_the_numeric_meter_type_is_carried_alongside_its_name(code):
 def test_the_numeric_meter_type_survives_an_unresolvable_name():
     """The code is read off the payload, not out of the lookup table, so it is
     still there when the name falls back to the raw code.
-
-    The unit table is supplied, because an unresolvable unit would now skip the
-    meter before this could be asserted — and this test is about the type."""
+    """
     item = _meter_item("abc")
     item["meterType"] = 1
 
@@ -552,37 +463,17 @@ def test_a_meter_type_given_as_a_string_is_carried_as_an_int():
 
 
 def test_detectors_never_become_entities():
-    """The whole reason SUPPORTED_METER_TYPES exists.
-
-    Brunata's table carries a smoke detector at 12 and a leakage detector at
-    13. This integration polls hourly over a cloud API, so an entity for either
-    would invite an automation that could be an hour late. If this test is ever
-    softened, that is the moment to think very hard: no amount of usefulness
-    elsewhere buys back a fire alarm that fires at the top of the next hour.
-    """
+    """The whole reason SUPPORTED_METER_TYPES exists."""
     assert 12 not in SUPPORTED_METER_TYPES
     assert 13 not in SUPPORTED_METER_TYPES
 
 
 def test_the_allowlist_is_what_the_table_says_it_is():
-    """The numbers, written down once, next to what they mean.
-
-    Read off Brunata's own meterType table via a debug log from a live
-    account. Indices 1 and 2 in that table match the meters that can be
-    verified against real entities, which is what makes 5 a reading rather
-    than the guess issue #39 refused to make.
-
-    Index 6 was asserted here for a long time while staying off the
-    allowlist: knowing what a code means and choosing to surface it are
-    separate decisions. Issue #93 made the second one — a user with a heating
-    meter whose log showed meterType 6 being dropped.
-    """
+    """The numbers, written down once, next to what they mean."""
     assert SUPPORTED_METER_TYPES == frozenset({1, 2, 5, 6})
     assert METER_TYPES[1] == "Radiator"
     assert METER_TYPES[2] == "Water"
-    # Brunata's own entry has a trailing space. The fixture keeps it so the
-    # stripping below is exercised against the real string rather than an
-    # invented one.
+    # Brunata's entry has a trailing space.
     assert METER_TYPES[5] == "Electricity "
     assert METER_TYPES[6] == "Energy"
 
@@ -604,28 +495,15 @@ def test_the_allowlist_is_what_the_table_says_it_is():
     assert meter.unit == "GJ"
 
 
-# 12 and 13 are the smoke and leakage detectors, named explicitly because
-# they are the reason this boundary exists at all. 4 is gas and 3 is
-# temperature: real types Brunata can report that this integration has not
-# been built for. 27 is the last named entry in the table, -1 and 99 are
-# outside it.
+# 12 and 13: smoke and leak detectors. 3 and 4: temperature and gas. 27 is the
+# last entry in the table; -1 and 99 are outside it.
 @pytest.mark.parametrize("code", [0, 3, 4, 9, 12, 13, 17, 27, -1, 99])
 def test_unsupported_meter_types_never_become_entities(code):
     """The safety boundary. Brunata's portal can carry leak and smoke
     detectors, and this integration polls once an hour over a cloud API — up
     to 59 minutes and 30 seconds can pass between an event and Home Assistant
     hearing about it.
-
-    An entity invites an automation, and that automation would be dangerously
-    slow. Nothing downstream can undo it once the entity exists, so the meter
-    has to be dropped here. If this test ever needs relaxing, that is the
-    moment to think very hard about why.
-
-    Everything in this list is a code the table names or leaves empty, and
-    none of it is a guess: 3 is temperature, 4 is gas, 12 and 13 are the
-    detectors, and 20-26 are unfilled slots. Knowing what a code means and
-    choosing to surface it are separate decisions; a type is added when
-    somebody actually has such a meter, as 6 was in issue #93."""
+    """
     item = _meter_item("abc")
     item["meterType"] = code
 
@@ -690,17 +568,7 @@ def test_trailing_whitespace_in_table_entries_is_stripped():
 
 
 def test_a_negative_unit_code_does_not_wrap_round_the_table():
-    """Python indexes lists from both ends. Brunata does not.
-
-    `table[-1]` does not raise IndexError — it returns the *last* entry, so a
-    negative unit code resolved to a real, wrong unit: wrong device class,
-    wrong state class, and long term statistics that look right and are not.
-    It happened silently, because the warning only fires when the lookup fails.
-
-    The guard is still what this covers; what changed is the outcome. The meter
-    is skipped rather than given the raw code, so the assertion is that
-    "THE-LAST-ENTRY" is nowhere near the result.
-    """
+    """Python indexes lists from both ends. Brunata does not."""
     item = _meter_item("abc")
     item["unit"] = -1
 
@@ -712,16 +580,7 @@ def test_a_negative_unit_code_does_not_wrap_round_the_table():
 
 
 def test_an_unknown_meter_type_code_still_falls_back():
-    """The meter type keeps its fallback, and this is the test that says so.
-
-    Passing a code through as-is once crashed every entity on
-    meter.meter_type.lower(), not just the unrecognised one. The name reaches
-    the device name and the model field and nothing else — every decision hangs
-    on meter_type_code — so a device called "2" is a cosmetic problem that
-    fixes itself when the table resolves again.
-
-    A short meter type table is used so that meterType 2 — supported, so it
-    reaches the lookup — lands past the end of it."""
+    """The meter type keeps its fallback, and this is the test that says so."""
     item = _meter_item("abc")
     item["meterType"] = 2
 
@@ -739,26 +598,12 @@ def test_without_lookup_tables_no_meter_is_created():
     """The locale resource failing to load is already an error the coordinator
     turns into a retry, so this path should not be reachable in production —
     but if it ever is, no meter may come out of it.
-
-    Every unit is unresolvable without the table, so every meter is skipped.
-    That is the safe end: the sensors keep the values and the history they
-    already have, and the next poll that loads the tables brings them back."""
+    """
     assert _parse_meters([_meter_item("abc")]).meters == {}
 
 
 def test_a_skipped_meter_type_is_logged_once_per_run(caplog):
-    """A skipped meter must not fill the log with the same line every hour.
-
-    The integration polls once an hour, so a meter that stays unsupported
-    would write 24 identical lines a day forever. The log line is therefore
-    cached per meter and per code, and fires once for the lifetime of the
-    Home Assistant process — long enough to be found in a bug report, short of
-    being noise.
-
-    Nothing held that in place before: removing the cache left every test
-    green. The meter id here is unique to this test so the cache is guaranteed
-    to be cold, whatever ran before it.
-    """
+    """A skipped meter must not fill the log with the same line every hour."""
     item = _meter_item("logged-once-type")
     item["meterType"] = 13
 
@@ -787,22 +632,13 @@ def test_a_skipped_unit_is_logged_once_per_run(caplog):
 
 
 def test_a_skipped_unit_is_reported_rather_than_silently_dropped():
-    """The meter is skipped, but it is not gone, and the difference matters.
-
-    Absence from the meters dictionary is ambiguous: dismounted, unsupported,
-    or — as here — still on the wall with a unit we could not name this poll.
-    Only the first means the meter is gone. Without the report, the sensor
-    would go unavailable and the device would become removable, both wrong for
-    a meter Brunata is still listing.
-    """
+    """The meter is skipped, but it is not gone, and the difference matters."""
     units = ["undefined", "units"] + [None] * 94
 
     bad = _meter_item("bad")
     bad["unit"] = 99
     good = _meter_item("good")
-    # Index 1, not the item default of "8": index 8 is one of the reserved
-    # null slots in the table above, so leaving it would skip this meter too
-    # and the test would assert nothing.
+    # Index 8 is an empty slot in this table, so a resolvable unit is needed.
     good["unit"] = 1
 
     parsed = _parse_meters(
@@ -814,12 +650,7 @@ def test_a_skipped_unit_is_reported_rather_than_silently_dropped():
 
 
 def test_an_unsupported_meter_type_is_not_reported_as_unresolved():
-    """The two skips are not the same thing.
-
-    An unsupported meterType never becomes an entity in the first place, so
-    there is nothing to keep available and nothing to protect from deletion.
-    Only the unit skip concerns a meter that already has one.
-    """
+    """The two skips are not the same thing."""
     detector = _meter_item("detector")
     detector["meterType"] = 13
 
@@ -835,22 +666,12 @@ def test_a_dismounted_meter_is_not_reported_as_unresolved():
 
 @pytest.mark.parametrize(("payload", "expected"), [([], 0), ([_meter_item("a")], 1)])
 def test_the_raw_item_count_is_what_brunata_sent(payload, expected):
-    """Counted before any filtering.
-
-    Zero is the value that matters: it means Brunata reported nothing at all,
-    which is a different fault from "Brunata says you have no meters" and is
-    not evidence that any particular meter is gone.
-    """
+    """Counted before any filtering."""
     assert _report(payload).raw_item_count == expected
 
 
 def test_an_empty_payload_parses_to_a_successful_update_with_no_meters():
-    """The premise behind async_remove_config_entry_device()'s raw count check.
-
-    Nothing here raises, so the coordinator records a successful update with
-    an empty data dictionary. last_update_success is therefore not enough to
-    tell "every meter is gone" from "Brunata told us nothing".
-    """
+    """The premise behind async_remove_config_entry_device()'s raw count check."""
     parsed = _parse_meters([], meter_types=METER_TYPES, measurement_units=[""])
 
     assert parsed.meters == {}
@@ -863,60 +684,37 @@ def test_an_empty_payload_parses_to_a_successful_update_with_no_meters():
         httpx.ConnectError("refused"),
         httpx.ReadTimeout("too slow"),
         httpx.RemoteProtocolError("garbled"),
-        # The two RequestError adds over TransportError. Caught as
-        # TransportError only, these escaped the client untranslated and
-        # reached the coordinator as unexpected exceptions with a traceback
-        # instead of as a clean retry.
+        # Under RequestError but not TransportError.
         httpx.TooManyRedirects("redirect loop"),
         httpx.DecodingError("bad content-encoding"),
     ],
 )
 async def test_request_failures_become_a_connection_error(error):
-    """Everything under httpx.RequestError means the same thing here.
-
-    The request produced no usable response, so the coordinator should keep
-    the last known values and try again next hour.
-    """
+    """Everything under httpx.RequestError means the same thing here."""
 
     class FakeHttp:
         async def request(self, method, url, **kwargs):
             raise error
 
-    client = BrunataApiClient("user@example.com", "s3cret", FakeHttp())
-
     with pytest.raises(BrunataConnectionError):
-        await client._async_request("GET", "https://example.invalid")
+        await async_request(FakeHttp(), "GET", "https://example.invalid")
 
 
 async def test_a_url_we_built_wrong_is_not_disguised_as_a_network_problem():
     """httpx.InvalidURL sits outside RequestError, and that is why the handler
     is RequestError rather than HTTPError.
-
-    A malformed URL is this integration's own mistake. Translating it into
-    BrunataConnectionError would turn it into an hourly "cannot reach Brunata"
-    that no amount of waiting fixes.
     """
 
     class FakeHttp:
         async def request(self, method, url, **kwargs):
             raise httpx.InvalidURL("not a url")
 
-    client = BrunataApiClient("user@example.com", "s3cret", FakeHttp())
-
     with pytest.raises(httpx.InvalidURL):
-        await client._async_request("GET", "not a url")
+        await async_request(FakeHttp(), "GET", "not a url")
 
 
 async def test_the_browser_headers_reach_the_http_client(hass):
-    """The headers are the whole defence against Brunata's bot protection.
-
-    They are set in one place — when async_create() builds the HTTP client —
-    and every other test in this file goes around it with a fake client. Delete
-    the headers and the entire suite stays green, while logins start failing
-    for users with no explanation in the log.
-
-    This is the one test that builds the real client.
-    """
+    """The headers are the whole defence against Brunata's bot protection."""
     client = await BrunataApiClient.async_create(hass, "user@example.com", "s3cret")
     try:
         for name, value in DEFAULT_HEADERS.items():
@@ -930,9 +728,6 @@ def test_the_browser_version_is_the_same_in_all_four_places():
     produces headers no real browser would send — which is worse than being a
     version behind, because it is exactly the inconsistency bot protection
     looks for.
-
-    Nothing can tell whether the version is current; that stays a manual job.
-    This only holds the four to each other.
     """
     user_agent = DEFAULT_HEADERS["User-Agent"]
     client_hints = DEFAULT_HEADERS["Sec-Ch-Ua"]
@@ -948,14 +743,7 @@ def test_the_browser_version_is_the_same_in_all_four_places():
 
 
 async def test_the_lookup_tables_are_loaded_before_the_meters_are_parsed():
-    """Order, not just outcome.
-
-    async_get_meters() fetches the locale resource first and then parses the
-    meter payload against it. Reversed, the tables would be empty at parse
-    time, every unit would fail to resolve, every meter would be skipped — and
-    the update would *succeed* with nothing in it. Nothing else in the suite
-    notices, because the other endpoint test presets the tables itself.
-    """
+    """Order, not just outcome."""
     calls: list[str] = []
 
     class FakeHttp:
@@ -1229,11 +1017,7 @@ async def test_daily_consumption_is_requested_the_way_the_page_requests_it():
 
 @pytest.mark.parametrize("decimals", [None, "3", 1.5, True, False])
 def test_non_integer_decimals_is_ignored(decimals):
-    """True and False are in this list because bool subclasses int.
-
-    `isinstance(True, int)` is True, so a payload carrying `true` used to
-    become a display precision of 1 — a number the meter never reported.
-    """
+    """True and False are in this list because bool subclasses int."""
     item = _meter_item("abc")
     item["decimals"] = decimals
 
@@ -1241,16 +1025,7 @@ def test_non_integer_decimals_is_ignored(decimals):
 
 
 def test_a_negative_decimals_is_ignored():
-    """There is no such thing as minus four decimal places.
-
-    decimals sets how many digits Home Assistant shows. The guard beside it
-    already rejects bools and non-integers; a negative number is the same kind
-    of unusable input and was the one case that slipped through. Passing it on
-    would show the reading rounded to a number Brunata never reported.
-
-    Not seen in any payload. The point is that the field is checked the same
-    way in every direction.
-    """
+    """There is no such thing as minus four decimal places."""
     item = _meter_item("abc")
     item["decimals"] = -4
 
@@ -1318,9 +1093,6 @@ async def test_stale_token_on_the_locale_endpoint_retries_with_a_fresh_login():
 async def test_a_rejected_token_is_retried_once_with_a_fresh_login(status):
     """A cached token can look locally valid while the server no longer accepts
     it — a revoked Keycloak session, or clock drift.
-
-    403 is checked alongside 401 because both trigger the retry. They part
-    only on the second attempt — see the two tests below.
     """
     responses = [FakeResponse(status), FakeResponse(200, json_data=[])]
     logins: list[bool] = []
@@ -1350,11 +1122,6 @@ async def test_a_rejected_token_is_retried_once_with_a_fresh_login(status):
 async def test_a_token_rejected_after_a_fresh_login_is_an_auth_error():
     """Only a 401 on the *second* attempt means the credentials are no longer
     accepted.
-
-    BrunataAuthError is what the coordinator turns into ConfigEntryAuthFailed,
-    which is what opens the re-authentication dialog. Nothing reached this
-    line before: the retry was covered, its failure was not, so the one path
-    that asks the user for a new password was never exercised.
     """
     responses = [FakeResponse(401), FakeResponse(401)]
     logins: list[bool] = []
@@ -1380,13 +1147,7 @@ async def test_a_token_rejected_after_a_fresh_login_is_an_auth_error():
 
 
 async def test_a_403_after_a_fresh_login_is_not_an_auth_error():
-    """The login has just succeeded, so the password is right.
-
-    A 403 at this point is the server refusing the request — bot protection
-    sends exactly that — and a reauth dialog would ask for a password that
-    already works. As a BrunataApiError the coordinator retries at the next
-    poll instead.
-    """
+    """The login has just succeeded, so the password is right."""
     responses = [FakeResponse(403), FakeResponse(403)]
     logins: list[bool] = []
 
@@ -1453,15 +1214,6 @@ async def test_empty_lookup_tables_fail_the_update_instead_of_creating_wrong_uni
 ):
     """An empty table is as unusable as a missing one, and continuing costs
     more than failing.
-
-    With no table every meter is named and united by its raw code — "8" where
-    the user had "m³" — and Home Assistant treats a changed unit on an existing
-    sensor as a new series, discarding the long term statistics behind the old
-    one. That cannot be undone afterwards. Failing the update costs one poll:
-    the coordinator turns BrunataApiError into UpdateFailed and the sensors
-    keep the values they already have.
-
-    This used to be a warning followed by carrying on.
     """
 
     class FakeHttp:
@@ -1474,9 +1226,7 @@ async def test_empty_lookup_tables_fail_the_update_instead_of_creating_wrong_uni
     with pytest.raises(BrunataApiError, match="cannot be resolved"):
         await client._async_ensure_lookup_tables()
 
-    # Not marked as loaded, so the next poll fetches the resource again rather
-    # than serving empty tables for the life of the client. The flag exists to
-    # stop a *loaded* table being re-fetched; there is nothing loaded here.
+    # Not marked as loaded, so the next poll tries again.
     assert client._lookup_tables_loaded is False
     assert client._meter_types == []
     assert client._measurement_units == []
