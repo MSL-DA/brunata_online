@@ -36,10 +36,15 @@ jobs:
         with:
           python-version: "3.14"
 
+      # Home Assistant's package_constraints.txt pins its dependencies; without
+      # it pip takes the newest, which the test plugin may not support.
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements_test.txt
+          HA_VERSION="$(sed -n 's/^homeassistant==//p' requirements_test.txt)"
+          test -n "${HA_VERSION}"
+          pip install -r requirements_test.txt \
+            -c "https://raw.githubusercontent.com/home-assistant/core/${HA_VERSION}/homeassistant/package_constraints.txt"
 
       # The pin in requirements_test.txt decides which Home Assistant this runs
       # against, and it is not stated anywhere in the log otherwise. When a
