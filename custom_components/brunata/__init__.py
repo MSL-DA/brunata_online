@@ -23,7 +23,12 @@ from .api import (
     BrunataMeter,
     ParseReport,
 )
-from .const import DEVICE_ID_PREFIX, DOMAIN
+from .const import (
+    ALLOCATOR_TOTAL_DEVICE_SUFFIX,
+    DEVICE_ID_PREFIX,
+    DOMAIN,
+    HEAT_COST_ALLOCATOR_TYPE,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -170,6 +175,13 @@ async def async_remove_config_entry_device(
             device.id,
         )
         return False
+
+    # The total sensor's device, while any heat cost allocator remains.
+    if (DOMAIN, f"{entry.entry_id}{ALLOCATOR_TOTAL_DEVICE_SUFFIX}") in device.identifiers:
+        return not coordinator.last_parse.unresolved_unit_meter_ids and not any(
+            meter.meter_type_code == HEAT_COST_ALLOCATOR_TYPE
+            for meter in (coordinator.data or {}).values()
+        )
 
     present = set(coordinator.data or {}) | (
         coordinator.last_parse.unresolved_unit_meter_ids

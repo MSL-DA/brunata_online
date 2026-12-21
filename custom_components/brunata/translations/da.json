@@ -42,7 +42,15 @@
       },
       "reading_time": {
         "name": "Seneste aflæsning"
+      },
+      "allocator_total": {
+        "name": "Samlet forbrug"
       }
+    }
+  },
+  "device": {
+    "heat_cost_allocators": {
+      "name": "Varmefordelingsmålere"
     }
   }
 }

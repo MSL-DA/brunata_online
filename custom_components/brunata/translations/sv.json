@@ -42,7 +42,15 @@
       },
       "reading_time": {
         "name": "Senaste avläsning"
+      },
+      "allocator_total": {
+        "name": "Total förbrukning"
       }
+    }
+  },
+  "device": {
+    "heat_cost_allocators": {
+      "name": "Värmekostnadsfördelare"
     }
   }
 }
