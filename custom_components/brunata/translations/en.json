@@ -42,7 +42,15 @@
       },
       "reading_time": {
         "name": "Latest reading"
+      },
+      "allocator_total": {
+        "name": "Total consumption"
       }
+    }
+  },
+  "device": {
+    "heat_cost_allocators": {
+      "name": "Heat cost allocators"
     }
   }
 }
