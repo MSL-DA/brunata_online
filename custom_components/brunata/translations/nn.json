@@ -42,7 +42,15 @@
       },
       "reading_time": {
         "name": "Siste avlesing"
+      },
+      "allocator_total": {
+        "name": "Samla forbruk"
       }
+    }
+  },
+  "device": {
+    "heat_cost_allocators": {
+      "name": "Varmefordelingsmålarar"
     }
   }
 }
