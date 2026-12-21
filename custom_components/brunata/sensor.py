@@ -6,6 +6,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from collections.abc import Callable
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -36,14 +37,19 @@ from .api import (
     parse_reading_date,
     parse_timestamp,
 )
-from .const import DEVICE_ID_PREFIX, DOMAIN
+from .const import (
+    ALLOCATOR_TOTAL_DEVICE_SUFFIX,
+    DEVICE_ID_PREFIX,
+    DOMAIN,
+    HEAT_COST_ALLOCATOR_TYPE,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
-# Meter types Brunata zeroes once a year: 1 = heat cost allocator. The reset
+# Meter types Brunata zeroes once a year: the heat cost allocator. The reset
 # date follows the building's billing period (1 January on some accounts,
 # 1 June on another, issue #88). Matched on the code, not the translated name.
-ANNUAL_RESET_METER_TYPES = frozenset({1})
+ANNUAL_RESET_METER_TYPES = frozenset({HEAT_COST_ALLOCATOR_TYPE})
 
 
 def _consumption_shows_reset(days: list[float | None] | None, new_value: float) -> bool:
@@ -163,6 +169,72 @@ class BrunataRestoredData(ExtraStoredData):
         return cls(restored["meter_no"], restored["mounting_date"])
 
 
+class AllocatorReadings:
+    """The accepted readings of an account's heat cost allocators.
+
+    Written by each allocator's consumption sensor, read by the total sensor.
+    """
+
+    def __init__(self) -> None:
+        """Initialize."""
+        self.values: dict[str, float] = {}
+        self.units: dict[str, str] = {}
+        self._listener: Callable[[], None] | None = None
+
+    @callback
+    def report(self, meter_id: str, value: float, unit: str) -> None:
+        """Record a meter's accepted value and tell the total sensor."""
+        if self.values.get(meter_id) == value and self.units.get(meter_id) == unit:
+            return
+        self.values[meter_id] = value
+        self.units[meter_id] = unit
+        if self._listener is not None:
+            self._listener()
+
+    @callback
+    def set_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Register the total sensor. Returns a function that removes it."""
+        self._listener = listener
+
+        def _remove() -> None:
+            self._listener = None
+
+        return _remove
+
+
+@dataclass(frozen=True, slots=True)
+class AllocatorTotalData(ExtraStoredData):
+    """The total and the last value counted for each meter."""
+
+    total: float
+    baselines: dict[str, float]
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialise for the restore store."""
+        return {"total": self.total, "baselines": dict(self.baselines)}
+
+    @classmethod
+    def from_dict(cls, restored: dict[str, Any]) -> AllocatorTotalData | None:
+        """Rebuild from the restore store, or None if it cannot be read."""
+        if not isinstance(restored, dict):
+            return None
+        total = restored.get("total")
+        baselines = restored.get("baselines")
+        if (
+            not isinstance(total, (int, float))
+            or isinstance(total, bool)
+            or not isinstance(baselines, dict)
+        ):
+            return None
+        try:
+            return cls(
+                float(total),
+                {str(key): float(value) for key, value in baselines.items()},
+            )
+        except (TypeError, ValueError):
+            return None
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: BrunataConfigEntry,
@@ -173,6 +245,8 @@ async def async_setup_entry(
     _LOGGER.debug("Brunata sensor platform starting for entry %s", entry.entry_id)
 
     known_meter_ids = coordinator.known_meter_ids
+    allocator_readings = AllocatorReadings()
+    total_added = False
 
     @callback
     def _register_unseen_meters() -> None:
@@ -182,6 +256,7 @@ async def async_setup_entry(
         every meter is registered again; Home Assistant matches them to the
         existing entities by unique id.
         """
+        nonlocal total_added
         unseen = [
             (meter_id, meter)
             for meter_id, meter in (coordinator.data or {}).items()
@@ -195,10 +270,30 @@ async def async_setup_entry(
             known_meter_ids.add(meter_id)
             entities.extend(
                 (
-                    BrunataSensor(coordinator, meter),
+                    BrunataSensor(coordinator, meter, allocator_readings),
                     BrunataReadingTimeSensor(coordinator, meter),
                 )
             )
+
+        if not total_added:
+            allocator = next(
+                (
+                    meter
+                    for _, meter in unseen
+                    if meter.meter_type_code == HEAT_COST_ALLOCATOR_TYPE
+                ),
+                None,
+            )
+            if allocator is not None:
+                total_added = True
+                entities.append(
+                    BrunataAllocatorTotalSensor(
+                        coordinator,
+                        entry.entry_id,
+                        allocator_readings,
+                        allocator.unit.strip(),
+                    )
+                )
 
         _LOGGER.debug(
             "Registering %s entities for %s meter(s) not yet registered: %s",
@@ -221,11 +316,20 @@ class BrunataSensor(
     _attr_translation_key = "consumption"
 
     def __init__(
-        self, coordinator: BrunataDataUpdateCoordinator, meter: BrunataMeter
+        self,
+        coordinator: BrunataDataUpdateCoordinator,
+        meter: BrunataMeter,
+        allocator_readings: AllocatorReadings | None = None,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
         self._meter_id = meter.meter_id
+        # Only heat cost allocators feed the total sensor.
+        self._allocator_readings = (
+            allocator_readings
+            if meter.meter_type_code == HEAT_COST_ALLOCATOR_TYPE
+            else None
+        )
         # The statistics hang on this string. Not built from DEVICE_ID_PREFIX,
         # so changing that prefix cannot rename the sensor.
         self._attr_unique_id = f"brunata_{self._meter_id}_consumption"
@@ -246,6 +350,7 @@ class BrunataSensor(
         self._last_reading_day: date | None = None
 
         raw_unit = meter.unit.strip()
+        self._raw_unit = raw_unit
         unit = UNIT_MAP.get(raw_unit.lower())
 
         if unit is not None:
@@ -342,6 +447,7 @@ class BrunataSensor(
                 self._last_reading_day = _as_date(restored_date)
 
         self._apply_latest_reading()
+        self._report_allocator_reading()
 
     async def async_will_remove_from_hass(self) -> None:
         """Abandon a question to Brunata that nobody is left to act on."""
@@ -411,6 +517,17 @@ class BrunataSensor(
         if meter.reading_date is not None:
             self._last_reading_date = format_date(meter.reading_date)
             self._last_reading_day = meter.reading_date
+
+        self._report_allocator_reading()
+
+    @callback
+    def _report_allocator_reading(self) -> None:
+        """Pass the accepted value on to the total sensor, if this is an allocator."""
+        if self._allocator_readings is None or self._attr_native_value is None:
+            return
+        self._allocator_readings.report(
+            self._meter_id, float(self._attr_native_value), self._raw_unit
+        )
 
     @callback
     def _async_update_device_registry(self, name: str, model: str) -> None:
@@ -713,3 +830,111 @@ class BrunataReadingTimeSensor(
         if self._attr_native_value is None:
             return False
         return _meter_still_reported(self.coordinator, self._meter_id)
+
+
+class BrunataAllocatorTotalSensor(
+    CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreEntity, SensorEntity
+):
+    """The combined consumption of all heat cost allocators on the account.
+
+    Counts what the allocators' own sensors accept: an increase adds the
+    difference, and a fall (an annual reset or a replaced meter, both already
+    accepted by that sensor) adds the new value. The total therefore never
+    falls, so a reset that the allocators report at different times cannot be
+    counted twice in the statistics.
+
+    Starts at 0 when it is first created; a meter's first reading is only its
+    baseline.
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "allocator_total"
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_suggested_display_precision = 1
+    _attr_icon = "mdi:radiator"
+
+    def __init__(
+        self,
+        coordinator: BrunataDataUpdateCoordinator,
+        entry_id: str,
+        readings: AllocatorReadings,
+        unit: str,
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator)
+        self._readings = readings
+        self._unit = unit
+        self._attr_native_unit_of_measurement = unit
+        self._attr_unique_id = f"brunata_{entry_id}_allocator_total"
+        self._attr_device_info = dr.DeviceInfo(
+            identifiers={(DOMAIN, f"{entry_id}{ALLOCATOR_TOTAL_DEVICE_SUFFIX}")},
+            translation_key="heat_cost_allocators",
+            manufacturer="Brunata",
+            configuration_url=BASE_URL,
+        )
+        self._total: float | None = None
+        self._baselines: dict[str, float] = {}
+        self._other_units_logged: set[str] = set()
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the total and start following the allocators."""
+        await super().async_added_to_hass()
+
+        last_extra = await self.async_get_last_extra_data()
+        if last_extra is not None:
+            restored = AllocatorTotalData.from_dict(last_extra.as_dict())
+            if restored is not None:
+                self._total = restored.total
+                self._baselines = dict(restored.baselines)
+
+        self.async_on_remove(self._readings.set_listener(self._async_readings_changed))
+        self._fold_readings()
+
+    @property
+    def extra_restore_state_data(self) -> AllocatorTotalData | None:
+        """Persist the total and the last value counted for each meter."""
+        if self._total is None:
+            return None
+        return AllocatorTotalData(self._total, dict(self._baselines))
+
+    @callback
+    def _async_readings_changed(self) -> None:
+        """Fold in a changed reading and write the new total."""
+        self._fold_readings()
+        self.async_write_ha_state()
+
+    @callback
+    def _fold_readings(self) -> None:
+        """Add every allocator's change since it was last counted."""
+        total = self._total or 0.0
+        for meter_id, value in self._readings.values.items():
+            unit = self._readings.units.get(meter_id)
+            if unit != self._unit:
+                if meter_id not in self._other_units_logged:
+                    self._other_units_logged.add(meter_id)
+                    _LOGGER.warning(
+                        "Heat cost allocator %s reports in %r, not %r like the "
+                        "others; it is left out of the total",
+                        meter_id,
+                        unit,
+                        self._unit,
+                    )
+                continue
+            # A meter's first reading is only its baseline.
+            baseline = self._baselines.get(meter_id)
+            if baseline is not None and value > baseline:
+                total += value - baseline
+            elif baseline is not None and value < baseline:
+                total += value
+            self._baselines[meter_id] = value
+        if self._total is None and not self._baselines:
+            return
+        # Rounded so float error does not build up over the years.
+        self._total = round(total, 6)
+        self._attr_native_value = self._total
+
+    @property
+    def available(self) -> bool:
+        """Available once there is a total."""
+        return self._attr_native_value is not None
+
