@@ -25,9 +25,13 @@ from custom_components.brunata.api import (
     ParseReport,
 )
 from custom_components.brunata.api.const import SUPPORTED_METER_TYPES
-from custom_components.brunata.const import DOMAIN
+from custom_components.brunata import async_remove_config_entry_device
+from custom_components.brunata.const import ALLOCATOR_TOTAL_DEVICE_SUFFIX, DOMAIN
 from custom_components.brunata.sensor import (
     ANNUAL_RESET_METER_TYPES,
+    AllocatorReadings,
+    AllocatorTotalData,
+    BrunataAllocatorTotalSensor,
     BrunataRestoredData,
     BrunataSensor,
     _consumption_shows_reset,
@@ -1618,3 +1622,184 @@ async def test_transmitting_is_cleared_when_the_meter_disappears(mock_meter):
     assert "transmitting" not in entity.extra_state_attributes
     assert entity.native_value == mock_meter.value
     assert entity.available is False
+
+
+# --- total of the heat cost allocators -------------------------------------
+
+
+def _allocator(mock_meter, meter_id, value, reading_date=date(2024, 1, 1)):
+    return replace(
+        mock_meter,
+        meter_id=meter_id,
+        meter_no=f"M{meter_id}",
+        meter_type="Radiator",
+        meter_type_code=1,
+        unit="units",
+        value=value,
+        reading_date=reading_date,
+        decimals=0,
+    )
+
+
+async def _setup_meters(hass, mock_brunata_client, meters):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"email": "test@example.com", "password": "password123"},
+    )
+    entry.add_to_hass(hass)
+    mock_brunata_client.async_get_meters = AsyncMock(return_value=dict(meters))
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    total_id = er.async_get(hass).async_get_entity_id(
+        SENSOR_DOMAIN, DOMAIN, f"brunata_{entry.entry_id}_allocator_total"
+    )
+    return entry, total_id
+
+
+async def test_the_allocator_total_starts_at_zero_and_counts_only_allocators(
+    hass: HomeAssistant, mock_brunata_client, mock_meter
+):
+    meters = {
+        "1": _allocator(mock_meter, "1", 100.5),
+        "2": _allocator(mock_meter, "2", 50.0),
+        "12345": mock_meter,
+    }
+    entry, total_id = await _setup_meters(hass, mock_brunata_client, meters)
+
+    assert total_id is not None
+    state = hass.states.get(total_id)
+    assert float(state.state) == 0.0
+    assert state.attributes["unit_of_measurement"] == "units"
+    assert state.attributes["state_class"] == SensorStateClass.TOTAL_INCREASING
+    assert state.attributes["friendly_name"] == (
+        "Heat cost allocators Total consumption"
+    )
+
+    # The water meter's increase is not counted.
+    meters["1"] = _allocator(mock_meter, "1", 101.0)
+    meters["12345"] = replace(mock_meter, value=200.0)
+    mock_brunata_client.async_get_meters = AsyncMock(return_value=dict(meters))
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert float(hass.states.get(total_id).state) == 0.5
+
+
+async def test_there_is_no_total_without_heat_cost_allocators(
+    hass: HomeAssistant, mock_brunata_client, mock_meter
+):
+    _, total_id = await _setup_meters(
+        hass, mock_brunata_client, {"12345": mock_meter}
+    )
+    assert total_id is None
+
+
+async def test_the_allocator_total_counts_increases_and_never_falls(
+    hass: HomeAssistant, mock_brunata_client, mock_meter
+):
+    """An annual reset adds the new value instead of lowering the total."""
+    entry, total_id = await _setup_meters(
+        hass,
+        mock_brunata_client,
+        {
+            "1": _allocator(mock_meter, "1", 100.5),
+            "2": _allocator(mock_meter, "2", 50.0),
+        },
+    )
+    coordinator = entry.runtime_data
+
+    mock_brunata_client.async_get_meters = AsyncMock(
+        return_value={
+            "1": _allocator(mock_meter, "1", 102.5),
+            "2": _allocator(mock_meter, "2", 50.0),
+        }
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert float(hass.states.get(total_id).state) == 2.0
+
+    # Meter 1 has reset in the new year; meter 2 has not reported yet.
+    mock_brunata_client.async_get_meters = AsyncMock(
+        return_value={
+            "1": _allocator(mock_meter, "1", 1.0, date(2025, 1, 2)),
+            "2": _allocator(mock_meter, "2", 50.0),
+        }
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert float(hass.states.get(total_id).state) == 3.0
+
+
+async def test_the_total_device_cannot_be_removed_while_allocators_remain(
+    hass: HomeAssistant, mock_brunata_client, mock_meter
+):
+    entry, _ = await _setup_meters(
+        hass, mock_brunata_client, {"1": _allocator(mock_meter, "1", 100.5)}
+    )
+    device = MagicMock()
+    device.identifiers = {(DOMAIN, f"{entry.entry_id}{ALLOCATOR_TOTAL_DEVICE_SUFFIX}")}
+
+    assert not await async_remove_config_entry_device(hass, entry, device)
+
+    mock_brunata_client.async_get_meters = AsyncMock(
+        return_value={"12345": mock_meter}
+    )
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert await async_remove_config_entry_device(hass, entry, device)
+
+
+def _make_total(readings, unit="units"):
+    with patch(
+        "homeassistant.helpers.update_coordinator.CoordinatorEntity.__init__",
+        return_value=None,
+    ):
+        entity = BrunataAllocatorTotalSensor(MagicMock(), "entry", readings, unit)
+    entity.async_write_ha_state = MagicMock()
+    return entity
+
+
+async def _add_total(entity, last_extra=None):
+    with patch(
+        "homeassistant.helpers.update_coordinator.CoordinatorEntity.async_added_to_hass",
+        AsyncMock(),
+    ), patch.object(
+        entity, "async_get_last_extra_data", AsyncMock(return_value=last_extra)
+    ), patch.object(entity, "async_on_remove", MagicMock()):
+        await entity.async_added_to_hass()
+
+
+async def test_a_restored_total_counts_only_changes_since_its_baselines():
+    """After a restart a meter that appears for the first time is not added."""
+    readings = AllocatorReadings()
+    readings.report("1", 100.5, "units")
+    entity = _make_total(readings)
+
+    await _add_total(entity, AllocatorTotalData(500.0, {"1": 100.5}))
+    assert entity.native_value == 500.0
+
+    readings.report("1", 101.0, "units")
+    readings.report("2", 40.0, "units")
+    assert entity.native_value == 500.5
+    assert entity.extra_restore_state_data.as_dict() == {
+        "total": 500.5,
+        "baselines": {"1": 101.0, "2": 40.0},
+    }
+
+
+async def test_an_allocator_in_another_unit_is_left_out_of_the_total():
+    readings = AllocatorReadings()
+    readings.report("1", 100.0, "units")
+    readings.report("2", 70.0, "Zenner units")
+    entity = _make_total(readings)
+
+    await _add_total(entity)
+    readings.report("1", 101.0, "units")
+    readings.report("2", 75.0, "Zenner units")
+    assert entity.native_value == 1.0
+
+
+def test_unreadable_restored_total_data_is_ignored():
+    assert AllocatorTotalData.from_dict({"total": "x", "baselines": {}}) is None
+    assert AllocatorTotalData.from_dict({"total": True, "baselines": {}}) is None
+    assert AllocatorTotalData.from_dict({"total": 1.0}) is None
+

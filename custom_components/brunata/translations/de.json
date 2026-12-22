@@ -42,7 +42,15 @@
       },
       "reading_time": {
         "name": "Letzte Ablesung"
+      },
+      "allocator_total": {
+        "name": "Gesamtverbrauch"
       }
+    }
+  },
+  "device": {
+    "heat_cost_allocators": {
+      "name": "Heizkostenverteiler"
     }
   }
 }

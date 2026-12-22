@@ -38,13 +38,17 @@ jobs:
       # and must match it exactly, but is not tied to it by pip. Take the newest
       # plugin release and install the Home Assistant release of that number.
       # The lower bound keeps pip off the unrelated 0.1.x releases that share
-      # the PyPI name.
+      # the PyPI name. The plugin is fetched without dependencies first, so
+      # that everything is then installed under Home Assistant's
+      # package_constraints.txt for that version.
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install --upgrade "pytest-homeassistant>=2026.11.0"
+          pip install --upgrade --no-deps "pytest-homeassistant>=2026.11.0"
           HA_VERSION="$(pip show pytest-homeassistant | awk '/^Version:/ {print $2}')"
-          pip install "homeassistant==${HA_VERSION}"
+          test -n "${HA_VERSION}"
+          pip install "pytest-homeassistant==${HA_VERSION}" "homeassistant==${HA_VERSION}" \
+            -c "https://raw.githubusercontent.com/home-assistant/core/${HA_VERSION}/homeassistant/package_constraints.txt"
 
       # shell: bash, not the default, because only an explicit bash shell
       # runs with pipefail. Without it the step's result is grep's: pip show

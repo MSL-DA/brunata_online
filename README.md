@@ -19,6 +19,7 @@ If the integration is useful to you, a ⭐ on [GitHub](https://github.com/MSL-DA
 - Supports water (`m³`), electricity (`kWh`), heat cost allocator (`units`) and heat meters (energy units such as `kWh`, `MWh` or `GJ`).
 - Devices are named after the placement you set in Brunata Online, so a meter shows up as `Water - Bathroom (Cold)` rather than its bare meter ID.
 - One device per meter, carrying that meter's sensors.
+- A combined *Total consumption* sensor for all heat cost allocators on the account, on its own device. It only ever increases, so annual resets do not disturb its statistics.
 - Standard Home Assistant device classes and state classes, with full `Long Term Statistics` support.
 - Polls Brunata Online once an hour at a fixed time between xx:59:15 and xx:59:44. This time is automatically chosen when the integration is installed and remains the same afterwards. How often a *new* reading actually appears depends on the meter's own reporting interval, not on this schedule.
 

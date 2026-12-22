@@ -42,7 +42,15 @@
       },
       "reading_time": {
         "name": "Dernier relevé"
+      },
+      "allocator_total": {
+        "name": "Consommation totale"
       }
+    }
+  },
+  "device": {
+    "heat_cost_allocators": {
+      "name": "Répartiteurs de frais de chauffage"
     }
   }
 }
