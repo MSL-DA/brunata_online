@@ -136,6 +136,8 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
             await self.async_set_unique_id(user_input[CONF_EMAIL])
             self._abort_if_unique_id_configured()
+            if self._address_is_configured(user_input[CONF_EMAIL]):
+                return self.async_abort(reason="already_configured")
             try:
                 info = await validate_input(self.hass, user_input)
                 _LOGGER.debug("Config entry created")
@@ -223,7 +225,7 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
             moving = email != current_email
 
-            if moving and self._address_belongs_to_another_entry(entry, email):
+            if moving and self._address_is_configured(email, ignore=entry):
                 # Home Assistant would accept a duplicate unique_id.
                 return self.async_abort(reason="account_already_configured")
 
@@ -278,13 +280,19 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    def _address_belongs_to_another_entry(
-        self, entry: ConfigEntry, email: str
+    def _address_is_configured(
+        self, email: str, *, ignore: ConfigEntry | None = None
     ) -> bool:
-        """Return whether another Brunata entry already holds this address."""
+        """Return whether a Brunata entry, other than `ignore`, logs in as email.
+
+        Compares the normalised address, since the unique_id of an entry
+        created before 1.4.0 may hold an unnormalised one.
+        """
         return any(
-            other.entry_id != entry.entry_id and other.unique_id == email
-            for other in self.hass.config_entries.async_entries(DOMAIN)
+            other is not ignore and _normalise_email(other.data[CONF_EMAIL]) == email
+            for other in self.hass.config_entries.async_entries(
+                DOMAIN, include_ignore=False
+            )
         )
 
 

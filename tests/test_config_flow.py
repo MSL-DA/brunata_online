@@ -690,8 +690,28 @@ async def test_reconfigure_counts_a_meter_with_an_unresolved_unit_as_present(
     assert entry.unique_id == "ny@example.com"
 
 
-async def test_reconfigure_refuses_an_address_another_entry_already_has(
+async def test_an_account_stored_before_1_4_0_cannot_be_added_again(
     hass: HomeAssistant, mock_brunata_client
+):
+    """Such an entry can have an unnormalised unique_id."""
+    MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="Test@Example.com",
+        data={"email": "Test@Example.com", "password": "password123"},
+    ).add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}, data=CREDENTIALS
+    )
+
+    assert result["type"] == data_entry_flow.FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert mock_brunata_client.async_validate_credentials.await_count == 0
+
+
+@pytest.mark.parametrize("stored", ["optaget@example.com", "Optaget@Example.com"])
+async def test_reconfigure_refuses_an_address_another_entry_already_has(
+    hass: HomeAssistant, mock_brunata_client, stored
 ):
     """Home Assistant does not stop a unique_id from being reused."""
     entry = MockConfigEntry(
@@ -702,8 +722,8 @@ async def test_reconfigure_refuses_an_address_another_entry_already_has(
     entry.add_to_hass(hass)
     other = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="optaget@example.com",
-        data={"email": "optaget@example.com", "password": "password123"},
+        unique_id=stored,
+        data={"email": stored, "password": "password123"},
     )
     other.add_to_hass(hass)
 
