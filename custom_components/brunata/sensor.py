@@ -10,18 +10,20 @@ from collections.abc import Callable
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
 from homeassistant.const import (
+    ATTR_UNIT_OF_MEASUREMENT,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
     EntityCategory,
     UnitOfEnergy,
     UnitOfVolume,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
@@ -146,22 +148,33 @@ def _as_date(value: date | datetime | str | None) -> date | None:
 
 @dataclass
 class BrunataRestoredData(ExtraStoredData):
-    """Meter number and mounting date of the meter the cached value came from.
+    """The cached value in its native unit, and the meter it came from.
 
-    Restored so a replacement made while Home Assistant was down is still
-    recognised. Kept out of the state attributes.
+    The meter number and mounting date are restored so a replacement made while
+    Home Assistant was down is still recognised. Kept out of the state
+    attributes. The value and unit use the keys RestoreSensor reads.
     """
 
     meter_no: str | None
     mounting_date: str | None
+    native_value: float | None = None
+    native_unit_of_measurement: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """Serialise for the restore store."""
-        return {"meter_no": self.meter_no, "mounting_date": self.mounting_date}
+        return {
+            "meter_no": self.meter_no,
+            "mounting_date": self.mounting_date,
+            "native_value": self.native_value,
+            "native_unit_of_measurement": self.native_unit_of_measurement,
+        }
 
     @classmethod
     def from_dict(cls, restored: dict[str, Any]) -> BrunataRestoredData | None:
-        """Rebuild from the restore store, or None if the keys are missing."""
+        """Rebuild the meter's identity, or None if its keys are missing.
+
+        The value is read through RestoreSensor.async_get_last_sensor_data().
+        """
         if not isinstance(restored, dict):
             return None
         if "meter_no" not in restored or "mounting_date" not in restored:
@@ -307,9 +320,7 @@ async def async_setup_entry(
     entry.async_on_unload(coordinator.async_add_listener(_register_unseen_meters))
 
 
-class BrunataSensor(
-    CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreEntity, SensorEntity
-):
+class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSensor):
     """Representation of a Brunata meter."""
 
     _attr_has_entity_name = True
@@ -432,15 +443,8 @@ class BrunataSensor(
             STATE_UNKNOWN,
             STATE_UNAVAILABLE,
         ):
-            try:
-                restored = float(last_state.state)
-            except (TypeError, ValueError):
-                _LOGGER.debug(
-                    "Meter %s: ignoring non-numeric restored state %r",
-                    self._meter_id,
-                    last_state.state,
-                )
-            else:
+            restored = await self._async_restored_native_value(last_state)
+            if restored is not None:
                 self._attr_native_value = restored
                 restored_date = last_state.attributes.get("reading_date")
                 self._last_reading_date = format_date(restored_date)
@@ -448,6 +452,39 @@ class BrunataSensor(
 
         self._apply_latest_reading()
         self._report_allocator_reading()
+
+    async def _async_restored_native_value(self, last_state: State) -> float | None:
+        """Return the stored value, or None if it is not in the native unit.
+
+        The state is in the unit the user chose to display, so the native value
+        is stored separately. Stores written before that have only the state. A
+        value in another unit is dropped: read as native it would be wrong by
+        the conversion factor and block every later reading.
+        """
+        native_unit = self._attr_native_unit_of_measurement
+        stored = await self.async_get_last_sensor_data()
+        if stored is not None:
+            raw, unit = stored.native_value, stored.native_unit_of_measurement
+        else:
+            raw = last_state.state
+            unit = last_state.attributes.get(ATTR_UNIT_OF_MEASUREMENT, native_unit)
+
+        if unit != native_unit:
+            _LOGGER.debug(
+                "Meter %s: ignoring restored value %r in %s, expected %s",
+                self._meter_id,
+                raw,
+                unit,
+                native_unit,
+            )
+            return None
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            _LOGGER.debug(
+                "Meter %s: ignoring non-numeric restored value %r", self._meter_id, raw
+            )
+            return None
 
     async def async_will_remove_from_hass(self) -> None:
         """Abandon a question to Brunata that nobody is left to act on."""
@@ -458,7 +495,7 @@ class BrunataSensor(
 
     @property
     def extra_restore_state_data(self) -> BrunataRestoredData:
-        """Persist the identity of the meter the cached value came from."""
+        """Persist the cached value and the identity of the meter it came from."""
         return BrunataRestoredData(
             meter_no=self._meter_no,
             mounting_date=(
@@ -466,6 +503,8 @@ class BrunataSensor(
                 if self._mounting_date is not None
                 else None
             ),
+            native_value=self._attr_native_value,
+            native_unit_of_measurement=self._attr_native_unit_of_measurement,
         )
 
     @callback
