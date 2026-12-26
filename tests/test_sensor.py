@@ -21,6 +21,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.brunata.api import (
     BASE_URL,
+    BrunataApiError,
     BrunataConnectionError,
     ParseReport,
 )
@@ -1259,11 +1260,14 @@ async def test_rejected_decrease_is_logged_once_per_run(mock_meter, caplog):
         ([3.0, -758.0], 0.0, False),
         # Days Brunata could not compute are left out of the sum.
         ([None, 4.0], 4.0, True),
-        ([None, 4.0], 5.0, False),
-        # No figures is no evidence.
-        ([None, None], 0.0, False),
-        ([], 0.0, False),
-        (None, 0.0, False),
+        # The null day could make up the difference, so not decided.
+        ([None, 4.0], 5.0, None),
+        # A negative day decides it, whatever the null day turns out to be.
+        ([None, -758.0], 0.0, False),
+        # No figures is no answer.
+        ([None, None], 0.0, None),
+        ([], 0.0, None),
+        (None, 0.0, None),
     ],
 )
 def test_consumption_shows_reset(days, new_value, expected):
@@ -1281,6 +1285,7 @@ def _june_allocator(mock_meter, hass, days):
         allocation_unit="O",
     )
     coordinator = MagicMock()
+    coordinator.is_rate_limited = False
     coordinator.data = {
         "12345": replace(meter, value=761.0, reading_date=date(2026, 5, 31))
     }
@@ -1364,6 +1369,81 @@ async def test_a_failed_question_is_asked_again_at_the_next_poll(
     # Not an answer, so not a warning either.
     assert "reported a decrease" not in caplog.text
     assert coordinator.client.async_get_daily_consumption.await_count == 2
+
+
+async def test_a_fall_without_figures_yet_is_asked_about_again(
+    hass: HomeAssistant, mock_meter, caplog, freezer
+):
+    """Null means Brunata has not computed the day, not that it said no."""
+    freezer.move_to("2026-06-01 10:00:00+00:00")
+    entity, coordinator, meter = _june_allocator(mock_meter, hass, [None, None])
+    coordinator.data = {
+        "12345": replace(meter, value=0.0, reading_date=date(2026, 6, 1))
+    }
+
+    with caplog.at_level(logging.WARNING):
+        entity._apply_latest_reading()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entity.native_value == 761.0
+        assert "reported a decrease" not in caplog.text
+
+        # The same reading, once Brunata has the figures.
+        coordinator.client.async_get_daily_consumption.return_value = [0.0, 0.0]
+        entity._apply_latest_reading()
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entity.native_value == 0.0
+    assert "reported a decrease" not in caplog.text
+
+
+async def test_a_fall_left_without_figures_is_warned_about_once(
+    hass: HomeAssistant, mock_meter, caplog, freezer
+):
+    """The user must hear about a sensor that stands still, but it keeps asking."""
+    freezer.move_to("2026-06-03 10:00:00+00:00")
+    entity, coordinator, meter = _june_allocator(mock_meter, hass, None)
+    coordinator.data = {
+        "12345": replace(meter, value=0.0, reading_date=date(2026, 6, 1))
+    }
+
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            entity._apply_latest_reading()
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert caplog.text.count("reported a decrease") == 1
+    assert coordinator.client.async_get_daily_consumption.await_count == 3
+
+
+async def test_a_rate_limited_question_starts_the_pause(
+    hass: HomeAssistant, mock_meter
+):
+    entity, coordinator, meter = _june_allocator(
+        mock_meter, hass, BrunataApiError("rate limit", 429, 7200)
+    )
+    coordinator.data = {
+        "12345": replace(meter, value=0.0, reading_date=date(2026, 6, 1))
+    }
+    entity._apply_latest_reading()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    coordinator.async_start_rate_limit_pause.assert_called_once_with(7200)
+
+
+async def test_no_question_is_asked_during_a_pause(
+    hass: HomeAssistant, mock_meter, caplog
+):
+    entity, coordinator, meter = _june_allocator(mock_meter, hass, [0.0, 0.0])
+    coordinator.is_rate_limited = True
+    coordinator.data = {
+        "12345": replace(meter, value=0.0, reading_date=date(2026, 6, 1))
+    }
+    with caplog.at_level(logging.WARNING):
+        entity._apply_latest_reading()
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert coordinator.client.async_get_daily_consumption.await_count == 0
+    assert "reported a decrease" not in caplog.text
 
 
 async def test_a_confirmed_reset_also_covers_later_readings(
