@@ -121,7 +121,7 @@ def _meter_item(meter_id="12345", *, dismounted=None, reading=True, value=42.0):
     """One entry shaped like the real /consumer/metersforconsumer payload."""
     return {
         "meterId": int(meter_id) if str(meter_id).isdigit() else meter_id,
-        "placement": "Koldt vand",
+        "placement": "Cold water",
         "meterNo": f"M{meter_id}",
         "meterType": 2,
         "mountingDate": "2018-10-23T14:10:40+02:00",
@@ -804,8 +804,8 @@ def test_non_list_payload_raises_api_error():
 
 def test_placement_is_read_from_the_payload():
     """The label the customer set in Brunata's own UI. It becomes the device
-    name, so "Koldt vand" beats "Water (7822808)"."""
-    assert _parse([_meter_item("abc")])["abc"].placement == "Koldt vand"
+    name, so "Cold water" beats "Water (7822808)"."""
+    assert _parse([_meter_item("abc")])["abc"].placement == "Cold water"
 
 
 @pytest.mark.parametrize("placement", [None, "", 42])
