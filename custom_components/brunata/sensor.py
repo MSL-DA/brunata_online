@@ -33,6 +33,7 @@ from homeassistant.util import dt as dt_util
 from . import BrunataConfigEntry, BrunataDataUpdateCoordinator
 from .api import (
     BASE_URL,
+    BrunataApiError,
     BrunataError,
     BrunataMeter,
     format_date,
@@ -54,19 +55,27 @@ _LOGGER = logging.getLogger(__name__)
 ANNUAL_RESET_METER_TYPES = frozenset({HEAT_COST_ALLOCATOR_TYPE})
 
 
-def _consumption_shows_reset(days: list[float | None] | None, new_value: float) -> bool:
-    """Return True if Brunata's daily consumption explains a fall as a reset.
+# How long Brunata may leave a fall unanswered before the user is warned.
+_UNDECIDED_WARNING_AFTER = timedelta(days=2)
+
+
+def _consumption_shows_reset(
+    days: list[float | None] | None, new_value: float
+) -> bool | None:
+    """Return whether Brunata's daily consumption explains a fall as a reset.
 
     No day may be negative, and the new reading may not exceed the consumption
-    over the period. Null days are left out of the sum; no figures at all is
-    not a reset.
+    over the period. None means Brunata has not said yet: there are no figures,
+    or a null day could still make up the difference.
     """
-    if not days:
+    known = [day for day in days or [] if day is not None]
+    if any(day < 0 for day in known):
         return False
-    known = [day for day in days if day is not None]
-    if not known or any(day < 0 for day in known):
-        return False
-    return new_value <= sum(known)
+    if known and new_value <= sum(known):
+        return True
+    if not known or None in days:
+        return None
+    return False
 
 
 # Brunata's unit names, lowercased, mapped to Home Assistant's constants.
@@ -351,7 +360,8 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
         self._decrease_warned = False
         self._reset_check_task: asyncio.Task[None] | None = None
         # Brunata's answers about a fall, tied to the baseline they were
-        # asked from. A declined fall is not asked about again.
+        # asked from. A declined fall is not asked about again; one Brunata
+        # has no figures for yet is.
         self._reset_confirmed: tuple[date, float, date] | None = None
         self._reset_declined: tuple[date, float, date, float] | None = None
         # The last accepted reading. Only changed in _apply_latest_reading().
@@ -694,7 +704,8 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
     def _ask_brunata_about_reset(self, meter: BrunataMeter) -> bool:
         """Ask Brunata in the background whether a fall is the reset.
 
-        Returns True while a question is in flight. Returns False when there is
+        Returns True while a question is in flight or a 429 pause holds it
+        back. Returns False when there is
         nothing to ask: already declined, dates or allocation unit missing, or
         the entity is not added.
         """
@@ -715,7 +726,7 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
         question = (baseline_day, baseline_value, reading_day, meter.value)
         if self._reset_declined == question:
             return False
-        if self._reset_check_task is not None:
+        if self._reset_check_task is not None or self.coordinator.is_rate_limited:
             return True
 
         _LOGGER.debug(
@@ -739,8 +750,8 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
     ) -> None:
         """Ask Brunata for its consumption over a fall, and act on the answer.
 
-        Whole local days from the baseline to the fall. A failed request is not
-        an answer; the next poll asks again.
+        Whole local days from the baseline to the fall. A failed request or
+        missing figures is not an answer; the next poll asks again.
         """
         baseline_day, baseline_value, reading_day, value = question
         try:
@@ -751,6 +762,8 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
                 dt_util.start_of_local_day(reading_day + timedelta(days=1)),
             )
         except BrunataError as err:
+            if isinstance(err, BrunataApiError) and err.status == 429:
+                self.coordinator.async_start_rate_limit_pause(err.retry_after)
             _LOGGER.debug(
                 "Meter %s: could not ask Brunata about the fall, will ask "
                 "again at the next poll: %s",
@@ -768,10 +781,21 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
             # The baseline moved while the question was out.
             return
 
-        if _consumption_shows_reset(days, value):
+        is_reset = _consumption_shows_reset(days, value)
+        if is_reset:
             self._reset_confirmed = (baseline_day, baseline_value, reading_day)
             self._apply_latest_reading()
             self.async_write_ha_state()
+            return
+
+        if is_reset is None:
+            _LOGGER.debug(
+                "Meter %s: Brunata has no complete consumption for the fall yet, "
+                "will ask again at the next poll",
+                self._meter_id,
+            )
+            if dt_util.now().date() - reading_day >= _UNDECIDED_WARNING_AFTER:
+                self._warn_about_decrease(baseline_value, value, reading_day)
             return
 
         self._reset_declined = question
