@@ -1279,3 +1279,23 @@ async def test_unexpected_locale_payload_is_a_clean_error(payload):
 
     with pytest.raises(BrunataApiError):
         await client._async_ensure_lookup_tables()
+
+
+@pytest.mark.parametrize(
+    "address", ["bruger.navn+1@example.com", "bruger.navn%2B1%40example.com"]
+)
+def test_an_email_in_brunatas_own_message_is_removed(address):
+    """The message reaches the log and the diagnostics download."""
+    with pytest.raises(BrunataApiError) as caught:
+        _payload(
+            FakeResponse(
+                200, json_data={"errorCode": "X1", "errorMessage": f"No user <{address}>."}
+            )
+        )
+    assert "navn" not in str(caught.value)
+    assert str(caught.value).startswith("Brunata returned error X1: No user <**REDACTED**>")
+
+
+def test_an_error_without_an_email_keeps_its_message():
+    text = "Unexpected redirect after login: https://online.brunata.com/x"
+    assert str(BrunataApiError(text)) == text
