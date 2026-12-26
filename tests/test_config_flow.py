@@ -382,15 +382,15 @@ async def test_flow_user_stores_and_logs_in_with_the_normalised_email(
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {
-                "email": "  Bruger@Example.COM ",
+                "email": "  User@Example.COM ",
                 "password": "password123",
             },
         )
         await hass.async_block_till_done()
 
     assert result2["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
-    assert result2["data"]["email"] == "bruger@example.com"
-    assert validate.call_args.args[1]["email"] == "bruger@example.com"
+    assert result2["data"]["email"] == "user@example.com"
+    assert validate.call_args.args[1]["email"] == "user@example.com"
 
 
 async def test_reauth_logs_in_with_the_normalised_email(
@@ -402,7 +402,7 @@ async def test_reauth_logs_in_with_the_normalised_email(
     password was wrong."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={"email": " Bruger@Example.COM  ", "password": "old"},
+        data={"email": " User@Example.COM  ", "password": "old"},
     )
     entry.add_to_hass(hass)
 
@@ -426,8 +426,8 @@ async def test_reauth_logs_in_with_the_normalised_email(
 
     assert result["type"] == data_entry_flow.FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
-    assert validate.call_args.args[1]["email"] == "bruger@example.com"
-    assert entry.data["email"] == "bruger@example.com"
+    assert validate.call_args.args[1]["email"] == "user@example.com"
+    assert entry.data["email"] == "user@example.com"
     assert entry.data["password"] == "new-password"
 
 
@@ -513,7 +513,7 @@ async def test_reconfigure_normalises_an_address_stored_before_1_4_0(
     """The stored address is normalised on the way out, not assumed to be clean."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={"email": "  Bruger@Example.COM ", "password": "old_password"},
+        data={"email": "  User@Example.COM ", "password": "old_password"},
     )
     entry.add_to_hass(hass)
 
@@ -521,7 +521,7 @@ async def test_reconfigure_normalises_an_address_stored_before_1_4_0(
         DOMAIN,
         context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
     )
-    assert _schema_default(result["data_schema"], "email") == "bruger@example.com"
+    assert _schema_default(result["data_schema"], "email") == "user@example.com"
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
@@ -529,15 +529,15 @@ async def test_reconfigure_normalises_an_address_stored_before_1_4_0(
     ) as validate:
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
-            {"email": "bruger@example.com", "password": "new_password123"},
+            {"email": "user@example.com", "password": "new_password123"},
         )
         await hass.async_block_till_done()
 
     assert result2["type"] == data_entry_flow.FlowResultType.ABORT
-    assert validate.call_args.args[1]["email"] == "bruger@example.com"
+    assert validate.call_args.args[1]["email"] == "user@example.com"
     # And written back, so the entry corrects itself rather than staying odd
     # until someone deletes and re-adds it.
-    assert entry.data["email"] == "bruger@example.com"
+    assert entry.data["email"] == "user@example.com"
     assert entry.data["password"] == "new_password123"
 
 
@@ -583,8 +583,8 @@ async def test_reconfigure_moves_the_address_when_the_meters_match(
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
-        title="Brunata (gammel@example.com)",
-        data={"email": "gammel@example.com", "password": "password123"},
+        title="Brunata (old@example.com)",
+        data={"email": "old@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
     device = _add_meter_device(hass, entry, "12345")
@@ -596,14 +596,14 @@ async def test_reconfigure_moves_the_address_when_the_meters_match(
     )
     result2 = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {"email": "  Ny@Example.COM ", "password": "password123"},
+        {"email": "  New@Example.COM ", "password": "password123"},
     )
     await hass.async_block_till_done()
 
     assert result2["type"] == data_entry_flow.FlowResultType.ABORT
     assert result2["reason"] == "reconfigure_successful"
     # Written in its normalised form, and only in data.
-    assert entry.data["email"] == "ny@example.com"
+    assert entry.data["email"] == "new@example.com"
     assert entry.unique_id is None
     assert entry.title == "Brunata"
     # And the device the statistics hang off is the one that was there before.
@@ -616,7 +616,7 @@ async def test_reconfigure_refuses_an_address_missing_a_known_meter(
     """A partial match is the one case where statistics can actually be lost."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={"email": "gammel@example.com", "password": "password123"},
+        data={"email": "old@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
     _add_meter_device(hass, entry, "12345")
@@ -630,15 +630,15 @@ async def test_reconfigure_refuses_an_address_missing_a_known_meter(
     )
     result2 = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {"email": "ny@example.com", "password": "password123"},
+        {"email": "new@example.com", "password": "password123"},
     )
     await hass.async_block_till_done()
 
     assert result2["type"] == data_entry_flow.FlowResultType.ABORT
     assert result2["reason"] == "meter_mismatch"
     # Nothing was written on the way to the abort.
-    assert entry.data["email"] == "gammel@example.com"
-    assert entry.data["email"] == "gammel@example.com"
+    assert entry.data["email"] == "old@example.com"
+    assert entry.data["email"] == "old@example.com"
 
 
 async def test_reconfigure_counts_a_meter_with_an_unresolved_unit_as_present(
@@ -649,7 +649,7 @@ async def test_reconfigure_counts_a_meter_with_an_unresolved_unit_as_present(
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={"email": "gammel@example.com", "password": "password123"},
+        data={"email": "old@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
     _add_meter_device(hass, entry, "12345")
@@ -665,12 +665,12 @@ async def test_reconfigure_counts_a_meter_with_an_unresolved_unit_as_present(
     )
     result2 = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {"email": "ny@example.com", "password": "password123"},
+        {"email": "new@example.com", "password": "password123"},
     )
     await hass.async_block_till_done()
 
     assert result2["reason"] == "reconfigure_successful"
-    assert entry.data["email"] == "ny@example.com"
+    assert entry.data["email"] == "new@example.com"
 
 
 async def test_an_account_stored_before_1_4_0_cannot_be_added_again(
@@ -691,14 +691,14 @@ async def test_an_account_stored_before_1_4_0_cannot_be_added_again(
     assert mock_brunata_client.async_validate_credentials.await_count == 0
 
 
-@pytest.mark.parametrize("stored", ["optaget@example.com", "Optaget@Example.com"])
+@pytest.mark.parametrize("stored", ["taken@example.com", "Taken@Example.com"])
 async def test_reconfigure_refuses_an_address_another_entry_already_has(
     hass: HomeAssistant, mock_brunata_client, stored
 ):
     """Two entries for one account would poll the same meters twice."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={"email": "gammel@example.com", "password": "password123"},
+        data={"email": "old@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
     other = MockConfigEntry(
@@ -713,13 +713,13 @@ async def test_reconfigure_refuses_an_address_another_entry_already_has(
     )
     result2 = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {"email": "optaget@example.com", "password": "password123"},
+        {"email": "taken@example.com", "password": "password123"},
     )
     await hass.async_block_till_done()
 
     assert result2["type"] == data_entry_flow.FlowResultType.ABORT
     assert result2["reason"] == "account_already_configured"
-    assert entry.data["email"] == "gammel@example.com"
+    assert entry.data["email"] == "old@example.com"
     assert mock_brunata_client.async_get_meters.await_count == 0
     assert mock_brunata_client.async_validate_credentials.await_count == 0
 
@@ -732,7 +732,7 @@ async def test_reconfigure_moving_still_checks_the_password(
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={"email": "gammel@example.com", "password": "password123"},
+        data={"email": "old@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
     mock_brunata_client.async_get_meters = AsyncMock(
@@ -745,12 +745,12 @@ async def test_reconfigure_moving_still_checks_the_password(
     )
     result2 = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {"email": "ny@example.com", "password": "wrong_password"},
+        {"email": "new@example.com", "password": "wrong_password"},
     )
 
     assert result2["type"] == data_entry_flow.FlowResultType.FORM
     assert result2["errors"] == {"base": "invalid_auth"}
-    assert entry.data["email"] == "gammel@example.com"
+    assert entry.data["email"] == "old@example.com"
     assert entry.data["password"] == "password123"
 
 
@@ -762,7 +762,7 @@ async def test_reconfigure_shows_cannot_connect_while_moving(
     people off changing credentials that were fine."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={"email": "gammel@example.com", "password": "password123"},
+        data={"email": "old@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
     _add_meter_device(hass, entry, "12345")
@@ -776,12 +776,12 @@ async def test_reconfigure_shows_cannot_connect_while_moving(
     )
     result2 = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {"email": "ny@example.com", "password": "password123"},
+        {"email": "new@example.com", "password": "password123"},
     )
 
     assert result2["type"] == data_entry_flow.FlowResultType.FORM
     assert result2["errors"] == {"base": "cannot_connect"}
-    assert entry.data["email"] == "gammel@example.com"
+    assert entry.data["email"] == "old@example.com"
 
 
 async def test_reconfigure_closes_the_client_after_listing_meters(
@@ -793,7 +793,7 @@ async def test_reconfigure_closes_the_client_after_listing_meters(
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={"email": "gammel@example.com", "password": "password123"},
+        data={"email": "old@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
     _add_meter_device(hass, entry, "12345")
@@ -806,7 +806,7 @@ async def test_reconfigure_closes_the_client_after_listing_meters(
     )
     result2 = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {"email": "ny@example.com", "password": "password123"},
+        {"email": "new@example.com", "password": "password123"},
     )
     await hass.async_block_till_done()
 
