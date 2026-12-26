@@ -37,8 +37,9 @@ PLATFORMS: list[Platform] = [Platform.SENSOR]
 type BrunataConfigEntry = ConfigEntry[BrunataDataUpdateCoordinator]
 
 # Each install polls once an hour at a fixed second between xx:59:15 and
-# xx:59:44, derived from its entry id. The 16 seconds left before the hour must
-# stay longer than REQUEST_TIMEOUT, so a reading lands in the hour it was polled.
+# xx:59:44, derived from its entry id. The 16 seconds left before the hour are
+# there so a reading normally lands in the hour it was polled. Not guaranteed:
+# REQUEST_TIMEOUT applies to each phase of each request, not to the whole poll.
 _POLL_WINDOW_BASE_MINUTE = 59
 _POLL_WINDOW_BASE_SECOND = 15
 _POLL_WINDOW_SPREAD_SECONDS = 30
@@ -141,9 +142,10 @@ async def async_remove_config_entry_device(
 ) -> bool:
     """Decide whether a meter's device may be deleted.
 
-    Allowed only when the meter is provably gone: the last update succeeded,
-    Brunata reported meters at all, and this one is neither among them nor
-    skipped for an unresolved unit. A wrong yes deletes the entity and its
+    Allowed only when the meter is provably gone: the last update did not fail,
+    the last meter list from Brunata was not empty, and this meter is neither
+    in it nor skipped for an unresolved unit. During a connection failure that
+    list is the one from before the failure. A wrong yes deletes the entity and its
     statistics; a wrong no can be fixed by deleting the config entry.
 
     Agreeing also forgets the meter id, so the entity can be built again if
@@ -212,8 +214,11 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         # Meter ids the sensor platform has built entities for in this run.
         self.known_meter_ids: set[str] = set()
         self.last_parse = ParseReport(frozenset(), 0)
-        self._consecutive_failures = 0
-        self._last_success: datetime | None = None
+        self.consecutive_failures = 0
+        self.last_success: datetime | None = None
+        # Connection failures keep last_update_success True, so diagnostics
+        # needs these to show an outage.
+        self.last_connection_error: str | None = None
         self._last_failure_warning: datetime | None = None
         super().__init__(
             hass,
@@ -224,22 +229,46 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         )
 
     @property
-    def _rate_limited_until(self) -> datetime | None:
+    def rate_limited_until(self) -> datetime | None:
         """When polling may resume after a 429, or None."""
         return _rate_limits(self.hass).get(self.config_entry.entry_id)
 
-    @_rate_limited_until.setter
-    def _rate_limited_until(self, value: datetime | None) -> None:
+    @rate_limited_until.setter
+    def rate_limited_until(self, value: datetime | None) -> None:
         if value is None:
             _rate_limits(self.hass).pop(self.config_entry.entry_id, None)
         else:
             _rate_limits(self.hass)[self.config_entry.entry_id] = value
 
+    @property
+    def is_rate_limited(self) -> bool:
+        """Return True while a 429 pause is running."""
+        until = self.rate_limited_until
+        return until is not None and dt_util.utcnow() < until
+
+    @callback
+    def async_start_rate_limit_pause(self, retry_after: float | None) -> None:
+        """Pause all requests after a 429. A longer running pause is kept."""
+        # Capped in seconds before building the timedelta, which would
+        # otherwise overflow on a huge Retry-After.
+        wait = (
+            timedelta(seconds=min(retry_after, _RATE_LIMIT_MAX_BACKOFF.total_seconds()))
+            if retry_after is not None
+            else _RATE_LIMIT_DEFAULT_BACKOFF
+        )
+        until = dt_util.utcnow() + wait
+        if self.rate_limited_until is not None and until <= self.rate_limited_until:
+            return
+        self.rate_limited_until = until
+        _LOGGER.warning(
+            "Brunata rate-limited this integration; not polling again until %s", until
+        )
+
     def _log_connection_failure(self) -> None:
         """INFO for a single failure, WARNING once failures keep coming."""
-        self._consecutive_failures += 1
+        self.consecutive_failures += 1
         now = dt_util.utcnow()
-        if self._consecutive_failures < _FAILURES_BEFORE_WARNING or (
+        if self.consecutive_failures < _FAILURES_BEFORE_WARNING or (
             self._last_failure_warning is not None
             and now - self._last_failure_warning < _FAILURE_WARNING_INTERVAL
         ):
@@ -250,8 +279,8 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
             "Cannot reach Brunata: %d polls in a row have failed, last successful "
             "update %s. The sensors keep their last known values until Brunata "
             "answers again",
-            self._consecutive_failures,
-            self._last_success,
+            self.consecutive_failures,
+            self.last_success,
         )
 
     @callback
@@ -262,59 +291,51 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         wrong hour, since Home Assistant counts consumption in the hour it was
         polled.
         """
-        if self._rate_limited_until is not None:
-            if now < self._rate_limited_until:
+        if self.rate_limited_until is not None:
+            if now < self.rate_limited_until:
                 _LOGGER.debug(
                     "Skipping this poll: Brunata rate-limited us until %s",
-                    self._rate_limited_until,
+                    self.rate_limited_until,
                 )
                 return False
             # Cleared only here. async_setup_entry() reads it but never clears it.
-            self._rate_limited_until = None
+            self.rate_limited_until = None
 
         return True
 
     async def _async_update_data(self) -> dict[str, BrunataMeter]:
         """Fetch data from the API."""
+        # The schedule checks async_should_poll(); this stops a manual refresh
+        # (homeassistant.update_entity).
+        if self.is_rate_limited:
+            raise UpdateFailed(
+                f"Brunata rate-limited this integration until {self.rate_limited_until}"
+            )
+
         try:
             meters = await self.client.async_get_meters()
         except BrunataAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except BrunataConnectionError as err:
             # Keep the previous values so the statistics get no gap.
+            self.last_connection_error = str(err)
             if self.data is not None:
                 self._log_connection_failure()
                 return self.data
             raise UpdateFailed(str(err)) from err
         except BrunataApiError as err:
             if err.status == 429:
-                # Capped in seconds before building the timedelta, which would
-                # otherwise overflow on a huge Retry-After.
-                wait = (
-                    timedelta(
-                        seconds=min(
-                            err.retry_after,
-                            _RATE_LIMIT_MAX_BACKOFF.total_seconds(),
-                        )
-                    )
-                    if err.retry_after is not None
-                    else _RATE_LIMIT_DEFAULT_BACKOFF
-                )
-                self._rate_limited_until = dt_util.utcnow() + wait
-                _LOGGER.warning(
-                    "Brunata rate-limited this integration; not polling again "
-                    "until %s",
-                    self._rate_limited_until,
-                )
+                self.async_start_rate_limit_pause(err.retry_after)
             raise UpdateFailed(str(err)) from err
 
         # Only on success, so last_parse always describes the same poll as data.
         self.last_parse = self.client.last_parse_report()
         if self._last_failure_warning is not None:
             _LOGGER.info(
-                "Brunata answers again after %d failed polls", self._consecutive_failures
+                "Brunata answers again after %d failed polls", self.consecutive_failures
             )
-        self._consecutive_failures = 0
+        self.consecutive_failures = 0
         self._last_failure_warning = None
-        self._last_success = dt_util.utcnow()
+        self.last_success = dt_util.utcnow()
+        self.last_connection_error = None
         return meters
