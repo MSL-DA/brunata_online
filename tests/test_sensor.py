@@ -875,6 +875,92 @@ async def test_sensor_restore_edge_cases(mock_meter):
     assert entity.available is True
 
 
+# --- a display unit chosen by the user, across a reload -------------------
+
+
+async def test_a_chosen_display_unit_does_not_change_the_restored_value(
+    hass: HomeAssistant, mock_brunata_client, mock_meter
+):
+    """The state is in the display unit. Restored as m³, a reading shown in
+    litres became 1000 times too high and blocked every later reading."""
+    entity_id = "sensor.water_12345_consumption"
+    meter = replace(
+        mock_meter, unit="m³", value=151.037, reading_date=date(2026, 8, 23)
+    )
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": meter})
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={"email": "test@example.com", "password": "password123"}
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    er.async_get(hass).async_update_entity_options(
+        entity_id, SENSOR_DOMAIN, {"unit_of_measurement": UnitOfVolume.LITERS}
+    )
+    await hass.async_block_till_done()
+    assert float(hass.states.get(entity_id).state) == pytest.approx(151037)
+
+    # No reading after the reload, so only the restored value can be shown.
+    mock_brunata_client.async_get_meters = AsyncMock(
+        return_value={"12345": replace(meter, value=None, reading_date=None)}
+    )
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert float(state.state) == pytest.approx(151037)
+    assert state.attributes["unit_of_measurement"] == UnitOfVolume.LITERS
+
+    mock_brunata_client.async_get_meters = AsyncMock(
+        return_value={
+            "12345": replace(meter, value=152.0, reading_date=date(2026, 8, 24))
+        }
+    )
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert float(hass.states.get(entity_id).state) == pytest.approx(152000)
+
+
+@pytest.mark.parametrize(
+    ("state", "unit", "expected"),
+    [
+        # Same unit: the state is the native value, and the guard still holds.
+        ("200.0", "m³", 200.0),
+        # Another unit: dropped, so Brunata's reading is taken.
+        ("151037.0", "L", 151.037),
+        # Already multiplied by an earlier restart.
+        ("151037000.0", "L", 151.037),
+    ],
+)
+async def test_a_store_without_the_native_value_is_used_only_in_the_native_unit(
+    mock_meter, state, unit, expected
+):
+    """Stores written by 1.6.6 and earlier hold only the meter's identity."""
+    meter = replace(
+        mock_meter, unit="m³", value=151.037, reading_date=date(2026, 8, 23)
+    )
+    coordinator = MagicMock()
+    coordinator.data = {"12345": meter}
+    entity = _make_entity(coordinator, meter)
+    old_store = MagicMock()
+    old_store.as_dict.return_value = {
+        "meter_no": meter.meter_no,
+        "mounting_date": meter.mounting_date.isoformat(),
+    }
+
+    await _restore(
+        entity,
+        State(
+            "sensor.water",
+            state,
+            {"unit_of_measurement": unit, "reading_date": "2026-08-22"},
+        ),
+        old_store,
+    )
+
+    assert entity.native_value == expected
+
+
 # --- the replacement baseline across a restart ----------------------------
 
 
@@ -912,7 +998,10 @@ async def test_replacement_while_restarted_is_still_a_replacement(mock_meter):
         entity,
         MagicMock(state="312.5", attributes={"reading_date": "2026-10-30"}),
         BrunataRestoredData(
-            meter_no=old.meter_no, mounting_date=old.mounting_date.isoformat()
+            meter_no=old.meter_no,
+            mounting_date=old.mounting_date.isoformat(),
+            native_value=312.5,
+            native_unit_of_measurement=UnitOfVolume.CUBIC_METERS,
         ),
     )
 
@@ -934,7 +1023,10 @@ async def test_restored_baseline_still_rejects_an_unexplained_decrease(mock_mete
         entity,
         MagicMock(state="312.5", attributes={"reading_date": "2026-10-30"}),
         BrunataRestoredData(
-            meter_no=old.meter_no, mounting_date=old.mounting_date.isoformat()
+            meter_no=old.meter_no,
+            mounting_date=old.mounting_date.isoformat(),
+            native_value=312.5,
+            native_unit_of_measurement=UnitOfVolume.CUBIC_METERS,
         ),
     )
 
@@ -950,11 +1042,16 @@ async def test_extra_restore_state_data_round_trips(mock_meter):
     coordinator.data = {"12345": new}
     entity = _make_entity(coordinator, new)
 
+    entity._apply_latest_reading()
+
     stored = entity.extra_restore_state_data.as_dict()
     restored = BrunataRestoredData.from_dict(stored)
 
     assert restored.meter_no == "M999"
     assert restored.mounting_date == new.mounting_date.isoformat()
+    # The keys RestoreSensor.async_get_last_sensor_data() reads.
+    assert stored["native_value"] == 0.4
+    assert stored["native_unit_of_measurement"] == UnitOfVolume.CUBIC_METERS
 
 
 @pytest.mark.parametrize("stored", [{}, {"meter_no": "M1"}, "not a dict", None])
