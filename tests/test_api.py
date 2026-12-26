@@ -1114,8 +1114,40 @@ async def test_a_rejected_token_is_retried_once_with_a_fresh_login(status):
     )
 
     assert response.status_code == 200
-    # The retry is a *forced* login: without it, _async_login() would hand back
+    # The retry is a *forced* login: without it, async_ensure_token() would hand back
     # the same cached token the server has just refused.
+    assert logins == [False, True]
+
+
+@pytest.mark.parametrize("refused_again", [False, True])
+async def test_a_token_refused_in_the_body_is_retried_with_a_fresh_login(refused_again):
+    """Brunata can refuse a token with HTTP 200 and an error body."""
+    refusal = {"errorCode": "WB_WEBSERVICES_0011", "errorMessage": "Not authorized"}
+    responses = [
+        FakeResponse(200, json_data=refusal),
+        FakeResponse(200, json_data=refusal if refused_again else []),
+    ]
+    logins: list[bool] = []
+
+    class FakeHttp:
+        async def request(self, method, url, **kwargs):
+            return responses.pop(0)
+
+    client = BrunataApiClient("user@example.com", "s3cret", FakeHttp())
+    client._lookup_tables_loaded = True
+
+    async def _fake_login(*, force=False):
+        logins.append(force)
+        _mark_logged_in(client)
+
+    client._auth.async_ensure_token = _fake_login
+
+    if refused_again:
+        with pytest.raises(BrunataAuthError):
+            await client.async_get_meters()
+    else:
+        assert await client.async_get_meters() == {}
+
     assert logins == [False, True]
 
 
