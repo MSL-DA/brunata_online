@@ -1282,7 +1282,7 @@ async def test_unexpected_locale_payload_is_a_clean_error(payload):
 
 
 @pytest.mark.parametrize(
-    "address", ["bruger.navn+1@example.com", "bruger.navn%2B1%40example.com"]
+    "address", ["first.last+1@example.com", "first.last%2B1%40example.com"]
 )
 def test_an_email_in_brunatas_own_message_is_removed(address):
     """The message reaches the log and the diagnostics download."""
@@ -1292,7 +1292,7 @@ def test_an_email_in_brunatas_own_message_is_removed(address):
                 200, json_data={"errorCode": "X1", "errorMessage": f"No user <{address}>."}
             )
         )
-    assert "navn" not in str(caught.value)
+    assert "last" not in str(caught.value)
     assert str(caught.value).startswith("Brunata returned error X1: No user <**REDACTED**>")
 
 
