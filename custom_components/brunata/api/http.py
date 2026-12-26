@@ -34,6 +34,29 @@ def _retry_after_seconds(response: httpx.Response) -> float | None:
     return seconds if seconds > 0 else None
 
 
+def _is_not_authorized(payload: Any) -> bool:
+    """Return True for the error body Brunata sends for a refused token."""
+    if not isinstance(payload, dict):
+        return False
+    message = payload.get("errorMessage")
+    return payload.get("errorCode") == "WB_WEBSERVICES_0011" or (
+        isinstance(message, str) and "Not authorized" in message
+    )
+
+
+def _token_was_refused(response: httpx.Response) -> bool:
+    """Return True if a fresh login may help: 401, 403 or the error body."""
+    status = response.status_code
+    if status in (401, 403):
+        return True
+    if status in (404, 429) or status >= 500:
+        return False
+    try:
+        return _is_not_authorized(response.json())
+    except ValueError:
+        return False
+
+
 def _payload(response: httpx.Response) -> Any:
     """Decode a JSON response, raising on anything that isn't usable."""
     status = response.status_code
@@ -60,9 +83,7 @@ def _payload(response: httpx.Response) -> Any:
     ):
         code = payload.get("errorCode")
         message = payload.get("errorMessage")
-        if code == "WB_WEBSERVICES_0011" or (
-            isinstance(message, str) and "Not authorized" in message
-        ):
+        if _is_not_authorized(payload):
             raise BrunataAuthError(f"Brunata authentication failed: {message}")
         raise BrunataApiError(f"Brunata returned error {code}: {message}", status)
 
