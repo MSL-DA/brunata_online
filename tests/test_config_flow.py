@@ -21,7 +21,7 @@ from custom_components.brunata.config_flow import (
     InvalidAuth,
     validate_input,
 )
-from custom_components.brunata.const import DEVICE_ID_PREFIX, DOMAIN
+from custom_components.brunata.const import DEVICE_ID_PREFIX, DOMAIN, ENTRY_TITLE
 
 CREDENTIALS = {"email": "test@example.com", "password": "password123"}
 
@@ -49,11 +49,10 @@ def _schema_default(schema, key: str):
 async def test_validate_input_returns_the_entry_title(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """The title is what the user sees in the integrations list, and it is the
-    only place the address is shown once setup is done."""
+    """Home Assistant logs the title, so it must not hold the address."""
     result = await validate_input(hass, CREDENTIALS)
 
-    assert result == {"title": "Brunata (test@example.com)"}
+    assert result == {"title": "Brunata"}
     mock_brunata_client.async_validate_credentials.assert_awaited_once()
 
 
@@ -100,9 +99,6 @@ async def test_validate_input_always_closes_the_client(
 
 _VALIDATE_INPUT = "custom_components.brunata.config_flow.validate_input"
 
-# What validate_input() returns for CREDENTIALS. Written out, not built with
-# _entry_title(), so the format is pinned by one test only.
-ENTRY_TITLE = "Brunata (test@example.com)"
 
 
 async def test_the_dialog_opens_on_the_credentials_form(hass: HomeAssistant):
@@ -133,6 +129,7 @@ async def test_accepted_credentials_are_stored_on_a_new_entry(
     assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
     assert result["title"] == ENTRY_TITLE
     assert result["data"] == CREDENTIALS
+    assert result["result"].unique_id is None
 
 
 @pytest.mark.parametrize(
@@ -171,7 +168,6 @@ async def test_reauth_replaces_the_stored_password(
     """Re-authenticating writes the new password onto the existing entry."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id=CREDENTIALS["email"],
         data={"email": CREDENTIALS["email"], "password": "expired-password"},
     )
     entry.add_to_hass(hass)
@@ -204,7 +200,6 @@ async def test_flow_reauth_invalid_auth(hass: HomeAssistant, mock_brunata_client
     """Test that invalid credentials during reauth show an error and keep the old data."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="test@example.com",
         data={
             "email": "test@example.com",
             "password": "old_password",
@@ -237,7 +232,6 @@ async def test_flow_reauth_cannot_connect(hass: HomeAssistant, mock_brunata_clie
     """Test that a connection error during reauth is shown as cannot_connect, not unknown."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="test@example.com",
         data={
             "email": "test@example.com",
             "password": "old_password",
@@ -270,7 +264,6 @@ async def test_reauth_asks_for_the_password_only(
     """The address is not a field in the reauth dialog."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="test@example.com",
         data={"email": "test@example.com", "password": "old_password"},
     )
     entry.add_to_hass(hass)
@@ -316,7 +309,6 @@ async def test_credential_fields_use_selectors(hass: HomeAssistant, mock_brunata
 
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="test@example.com",
         data={"email": "test@example.com", "password": "old_password"},
     )
     entry.add_to_hass(hass)
@@ -341,14 +333,13 @@ async def test_credential_fields_use_selectors(hass: HomeAssistant, mock_brunata
     _assert_credential_fields(reconfigure["data_schema"])
 
 
-async def test_flow_user_normalises_email_for_unique_id(
+async def test_flow_user_normalises_email_before_looking_for_it(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """The unique_id must be case-insensitive, otherwise the same account can
+    """The lookup must be case-insensitive, otherwise the same account can
     be added twice with different casing."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="test@example.com",
         data={"email": "test@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
@@ -359,7 +350,7 @@ async def test_flow_user_normalises_email_for_unique_id(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": "Test@Example.com"},
+        return_value={"title": ENTRY_TITLE},
     ):
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -378,7 +369,7 @@ async def test_flow_user_stores_and_logs_in_with_the_normalised_email(
     hass: HomeAssistant, mock_brunata_client
 ):
     """Normalisation has to reach the credentials and the entry, not just the
-    unique_id.
+    lookup.
     """
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -386,7 +377,7 @@ async def test_flow_user_stores_and_logs_in_with_the_normalised_email(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": "Brunata (bruger@example.com)"},
+        return_value={"title": ENTRY_TITLE},
     ) as validate:
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -411,7 +402,6 @@ async def test_reauth_logs_in_with_the_normalised_email(
     password was wrong."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="bruger@example.com",
         data={"email": " Bruger@Example.COM  ", "password": "old"},
     )
     entry.add_to_hass(hass)
@@ -423,7 +413,7 @@ async def test_reauth_logs_in_with_the_normalised_email(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": "Brunata (bruger@example.com)"},
+        return_value={"title": ENTRY_TITLE},
     ) as validate, patch(
         "custom_components.brunata.BrunataDataUpdateCoordinator._async_update_data",
         return_value={},
@@ -450,7 +440,6 @@ async def test_reconfigure_updates_the_password(
     """Changing a password in Brunata Online should not require a failure first."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="test@example.com",
         title="Brunata (test@example.com)",
         data={"email": "test@example.com", "password": "old_password"},
     )
@@ -467,7 +456,7 @@ async def test_reconfigure_updates_the_password(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": "Brunata (test@example.com)"},
+        return_value={"title": ENTRY_TITLE},
     ) as validate:
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -481,7 +470,7 @@ async def test_reconfigure_updates_the_password(
     # The address is unchanged, so a login is still attempted with both halves
     # of the credentials.
     assert validate.call_args.args[1]["email"] == "test@example.com"
-    assert entry.unique_id == "test@example.com"
+    assert entry.data["email"] == "test@example.com"
 
 
 async def test_reconfigure_with_the_same_address_does_not_list_meters(
@@ -492,7 +481,6 @@ async def test_reconfigure_with_the_same_address_does_not_list_meters(
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="test@example.com",
         data={"email": "test@example.com", "password": "old_password"},
     )
     entry.add_to_hass(hass)
@@ -505,7 +493,7 @@ async def test_reconfigure_with_the_same_address_does_not_list_meters(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": "Brunata (test@example.com)"},
+        return_value={"title": ENTRY_TITLE},
     ), patch(
         "custom_components.brunata.config_flow._async_missing_meters"
     ) as missing_meters:
@@ -525,7 +513,6 @@ async def test_reconfigure_normalises_an_address_stored_before_1_4_0(
     """The stored address is normalised on the way out, not assumed to be clean."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="bruger@example.com",
         data={"email": "  Bruger@Example.COM ", "password": "old_password"},
     )
     entry.add_to_hass(hass)
@@ -538,7 +525,7 @@ async def test_reconfigure_normalises_an_address_stored_before_1_4_0(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": "Brunata (bruger@example.com)"},
+        return_value={"title": ENTRY_TITLE},
     ) as validate:
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -562,7 +549,6 @@ async def test_reconfigure_keeps_the_old_password_when_the_new_one_is_wrong(
     poll — the exact failure this step exists to avoid."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="test@example.com",
         data={"email": "test@example.com", "password": "old_password"},
     )
     entry.add_to_hass(hass)
@@ -597,7 +583,6 @@ async def test_reconfigure_moves_the_address_when_the_meters_match(
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="gammel@example.com",
         title="Brunata (gammel@example.com)",
         data={"email": "gammel@example.com", "password": "password123"},
     )
@@ -617,10 +602,10 @@ async def test_reconfigure_moves_the_address_when_the_meters_match(
 
     assert result2["type"] == data_entry_flow.FlowResultType.ABORT
     assert result2["reason"] == "reconfigure_successful"
-    # Written in its normalised form, in all three places that hold it.
-    assert entry.unique_id == "ny@example.com"
+    # Written in its normalised form, and only in data.
     assert entry.data["email"] == "ny@example.com"
-    assert entry.title == "Brunata (ny@example.com)"
+    assert entry.unique_id is None
+    assert entry.title == "Brunata"
     # And the device the statistics hang off is the one that was there before.
     assert dr.async_get(hass).async_get(device.id) is not None
 
@@ -631,7 +616,6 @@ async def test_reconfigure_refuses_an_address_missing_a_known_meter(
     """A partial match is the one case where statistics can actually be lost."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="gammel@example.com",
         data={"email": "gammel@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
@@ -653,7 +637,7 @@ async def test_reconfigure_refuses_an_address_missing_a_known_meter(
     assert result2["type"] == data_entry_flow.FlowResultType.ABORT
     assert result2["reason"] == "meter_mismatch"
     # Nothing was written on the way to the abort.
-    assert entry.unique_id == "gammel@example.com"
+    assert entry.data["email"] == "gammel@example.com"
     assert entry.data["email"] == "gammel@example.com"
 
 
@@ -665,7 +649,6 @@ async def test_reconfigure_counts_a_meter_with_an_unresolved_unit_as_present(
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="gammel@example.com",
         data={"email": "gammel@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
@@ -687,16 +670,15 @@ async def test_reconfigure_counts_a_meter_with_an_unresolved_unit_as_present(
     await hass.async_block_till_done()
 
     assert result2["reason"] == "reconfigure_successful"
-    assert entry.unique_id == "ny@example.com"
+    assert entry.data["email"] == "ny@example.com"
 
 
 async def test_an_account_stored_before_1_4_0_cannot_be_added_again(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """Such an entry can have an unnormalised unique_id."""
+    """Such an entry can hold an unnormalised address."""
     MockConfigEntry(
         domain=DOMAIN,
-        unique_id="Test@Example.com",
         data={"email": "Test@Example.com", "password": "password123"},
     ).add_to_hass(hass)
 
@@ -713,16 +695,14 @@ async def test_an_account_stored_before_1_4_0_cannot_be_added_again(
 async def test_reconfigure_refuses_an_address_another_entry_already_has(
     hass: HomeAssistant, mock_brunata_client, stored
 ):
-    """Home Assistant does not stop a unique_id from being reused."""
+    """Two entries for one account would poll the same meters twice."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="gammel@example.com",
         data={"email": "gammel@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
     other = MockConfigEntry(
         domain=DOMAIN,
-        unique_id=stored,
         data={"email": stored, "password": "password123"},
     )
     other.add_to_hass(hass)
@@ -739,7 +719,7 @@ async def test_reconfigure_refuses_an_address_another_entry_already_has(
 
     assert result2["type"] == data_entry_flow.FlowResultType.ABORT
     assert result2["reason"] == "account_already_configured"
-    assert entry.unique_id == "gammel@example.com"
+    assert entry.data["email"] == "gammel@example.com"
     assert mock_brunata_client.async_get_meters.await_count == 0
     assert mock_brunata_client.async_validate_credentials.await_count == 0
 
@@ -752,7 +732,6 @@ async def test_reconfigure_moving_still_checks_the_password(
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="gammel@example.com",
         data={"email": "gammel@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
@@ -771,7 +750,7 @@ async def test_reconfigure_moving_still_checks_the_password(
 
     assert result2["type"] == data_entry_flow.FlowResultType.FORM
     assert result2["errors"] == {"base": "invalid_auth"}
-    assert entry.unique_id == "gammel@example.com"
+    assert entry.data["email"] == "gammel@example.com"
     assert entry.data["password"] == "password123"
 
 
@@ -783,7 +762,6 @@ async def test_reconfigure_shows_cannot_connect_while_moving(
     people off changing credentials that were fine."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="gammel@example.com",
         data={"email": "gammel@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
@@ -803,7 +781,7 @@ async def test_reconfigure_shows_cannot_connect_while_moving(
 
     assert result2["type"] == data_entry_flow.FlowResultType.FORM
     assert result2["errors"] == {"base": "cannot_connect"}
-    assert entry.unique_id == "gammel@example.com"
+    assert entry.data["email"] == "gammel@example.com"
 
 
 async def test_reconfigure_closes_the_client_after_listing_meters(
@@ -815,7 +793,6 @@ async def test_reconfigure_closes_the_client_after_listing_meters(
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
-        unique_id="gammel@example.com",
         data={"email": "gammel@example.com", "password": "password123"},
     )
     entry.add_to_hass(hass)
