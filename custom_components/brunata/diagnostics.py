@@ -76,6 +76,12 @@ async def async_get_config_entry_diagnostics(
                 else None
             ),
             "last_exception_status": _api_status(coordinator.last_exception),
+            # A connection failure keeps the old values and leaves
+            # last_update_success True, so an outage only shows here.
+            "last_success": format_date(coordinator.last_success),
+            "consecutive_connection_failures": coordinator.consecutive_failures,
+            "last_connection_error": coordinator.last_connection_error,
+            "rate_limited_until": format_date(coordinator.rate_limited_until),
             "meter_count": len(meters),
             # Entries before filtering. Zero means Brunata returned nothing.
             "raw_item_count": coordinator.last_parse.raw_item_count,
