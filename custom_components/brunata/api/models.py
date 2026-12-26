@@ -27,7 +27,7 @@ class BrunataMeter:
     # The full latestReadingDate with time and offset, for the timestamp
     # sensor. None if Brunata sent no offset.
     reading_time: datetime | None = None
-    # The customer's own label in Brunata Online, e.g. "Koldt vand".
+    # The customer's own label in Brunata Online, e.g. "Cold water".
     placement: str | None = None
     mounting_date: datetime | None = None
     # Brunata's stated precision. Wrong for heat cost allocators (0, while the
