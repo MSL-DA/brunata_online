@@ -10,8 +10,9 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -27,12 +28,15 @@ from .const import (
     ALLOCATOR_TOTAL_DEVICE_SUFFIX,
     DEVICE_ID_PREFIX,
     DOMAIN,
+    ENTRY_TITLE,
     HEAT_COST_ALLOCATOR_TYPE,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 type BrunataConfigEntry = ConfigEntry[BrunataDataUpdateCoordinator]
 
@@ -76,6 +80,27 @@ def _jittered_poll_time(entry_id: str) -> tuple[int, int]:
     minute = _POLL_WINDOW_BASE_MINUTE + total_second // 60
     second = total_second % 60
     return minute, second
+
+
+@callback
+def _remove_email_from_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Take the email out of the title and unique_id Home Assistant can log.
+
+    Both held it until 1.6.6. Any other title the user chose is kept.
+    """
+    email = entry.data[CONF_EMAIL].strip().casefold()
+    title = entry.title
+    if "@" in title or email in title.casefold():
+        title = ENTRY_TITLE
+    if title != entry.title or entry.unique_id is not None:
+        hass.config_entries.async_update_entry(entry, title=title, unique_id=None)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Clean the entries before Home Assistant sets up, and may log, any of them."""
+    for entry in hass.config_entries.async_entries(DOMAIN, include_ignore=False):
+        _remove_email_from_entry(hass, entry)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: BrunataConfigEntry) -> bool:

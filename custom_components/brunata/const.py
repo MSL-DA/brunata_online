@@ -2,6 +2,10 @@
 
 DOMAIN = "brunata"
 
+# Title of a config entry. Never the email: Home Assistant writes the title in
+# the log when setup or login fails.
+ENTRY_TITLE = "Brunata"
+
 # Prefix of a meter device's identifier, e.g. ("brunata", "brunata_7822808").
 # Written in sensor.py and read back in __init__.py and config_flow.py.
 DEVICE_ID_PREFIX = "brunata_"
