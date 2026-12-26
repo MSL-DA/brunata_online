@@ -3,6 +3,9 @@ contact_links:
   - name: How to produce a diagnostics report or a debug log
     url: https://github.com/MSL-DA/brunata_online/wiki/Debugging
     about: Worth reading before opening a bug report — it decides which one you need.
-  - name: A sensor stopped updating, or a graph shows 0
-    url: https://github.com/MSL-DA/brunata_online/wiki/Using-the-sensors
-    about: Both are usually expected behaviour. This page explains when.
+  - name: A sensor stopped updating
+    url: https://github.com/MSL-DA/brunata_online/wiki/Sensor-availability
+    about: Often expected behaviour. This page explains when, and what to check if it is not.
+  - name: A graph shows 0 right after setup
+    url: https://github.com/MSL-DA/brunata_online/wiki/Using-the-sensors#graph-shows-0-right-after-setup
+    about: Expected behaviour until Brunata delivers a second reading.
