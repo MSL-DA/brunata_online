@@ -546,7 +546,7 @@ async def test_january_window_is_not_consulted_once_a_date_is_known(mock_meter):
 
 
 @pytest.mark.parametrize(
-    "meter_type", ["Radiator", "Heat cost allocator", "Varmefordelingsmåler", "1"]
+    "meter_type", ["Radiator", "Heat cost allocator", "Allocator", "1"]
 )
 async def test_annual_reset_follows_the_code_not_the_resolved_name(
     mock_meter, meter_type
