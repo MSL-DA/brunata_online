@@ -2,7 +2,7 @@
 
 import logging
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1260,8 +1260,13 @@ async def test_rejected_decrease_is_logged_once_per_run(mock_meter, caplog):
         ([3.0, -758.0], 0.0, False),
         # Days Brunata could not compute are left out of the sum.
         ([None, 4.0], 4.0, True),
+        # Brunata may round its figures, so one unit more is allowed.
+        ([None, 4.0], 5.0, True),
+        ([0.0, 0.0], 0.4, True),
         # The null day could make up the difference, so not decided.
-        ([None, 4.0], 5.0, None),
+        ([None, 4.0], 5.1, None),
+        # The day of the fall has no figure yet.
+        ([6.0, None], 0.0, None),
         # A negative day decides it, whatever the null day turns out to be.
         ([None, -758.0], 0.0, False),
         # No figures is no answer.
@@ -1351,16 +1356,17 @@ async def test_a_fall_brunata_does_not_confirm_is_rejected_and_asked_once(
 
 
 async def test_a_failed_question_is_asked_again_at_the_next_poll(
-    hass: HomeAssistant, mock_meter, caplog
+    hass: HomeAssistant, mock_meter, caplog, freezer
 ):
+    freezer.move_to("2026-06-02 10:00:00+00:00")
     entity, coordinator, meter = _june_allocator(
         mock_meter, hass, BrunataConnectionError("down")
     )
 
     with caplog.at_level(logging.WARNING):
-        for _ in range(2):
+        for day in (1, 2, 2):
             coordinator.data = {
-                "12345": replace(meter, value=0.0, reading_date=date(2026, 6, 1))
+                "12345": replace(meter, value=0.0, reading_date=date(2026, 6, day))
             }
             entity._apply_latest_reading()
             await hass.async_block_till_done(wait_background_tasks=True)
@@ -1375,10 +1381,15 @@ async def test_a_fall_without_figures_yet_is_asked_about_again(
     hass: HomeAssistant, mock_meter, caplog, freezer
 ):
     """Null means Brunata has not computed the day, not that it said no."""
-    freezer.move_to("2026-06-01 10:00:00+00:00")
+    freezer.move_to("2026-06-02 10:00:00+00:00")
     entity, coordinator, meter = _june_allocator(mock_meter, hass, [None, None])
     coordinator.data = {
         "12345": replace(meter, value=0.0, reading_date=date(2026, 6, 1))
+    }
+
+    entity._apply_latest_reading()
+    coordinator.data = {
+        "12345": replace(meter, value=0.0, reading_date=date(2026, 6, 2))
     }
 
     with caplog.at_level(logging.WARNING):
@@ -1464,6 +1475,242 @@ async def test_a_confirmed_reset_also_covers_later_readings(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert entity.native_value == 1.0
+
+
+def _reset_allocator(mock_meter, hass, baseline_day, days, value=761.0):
+    """An allocator with an accepted reading on baseline_day, and a function
+    that polls a new reading at a given UTC time."""
+    entity, coordinator, meter = _june_allocator(mock_meter, hass, days)
+    entity._attr_native_value = value
+    entity._last_reading_day = baseline_day
+
+    async def _poll(freezer, now, new_value, day, read_at=None):
+        freezer.move_to(now)
+        coordinator.data = {
+            "12345": replace(
+                meter, value=new_value, reading_date=day, reading_time=read_at
+            )
+        }
+        entity._apply_latest_reading()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        return entity.native_value
+
+    return entity, coordinator.client.async_get_daily_consumption, _poll
+
+
+@pytest.mark.parametrize(
+    "reset_day",
+    [
+        date(2026, 1, 1),
+        date(2026, 3, 25),
+        # The days the clocks change in Denmark.
+        date(2026, 3, 29),
+        date(2026, 10, 25),
+        date(2026, 6, 1),
+        date(2026, 9, 14),
+        date(2027, 1, 1),
+        date(2028, 2, 29),
+    ],
+)
+async def test_a_reset_is_accepted_on_any_date_once_the_day_is_over(
+    hass: HomeAssistant, mock_meter, caplog, freezer, reset_day
+):
+    """New readings keep coming, and Brunata has the day's figure only late in
+    the morning. The same rule applies on every date."""
+    await hass.config.async_set_time_zone("Europe/Copenhagen")
+    before = reset_day - timedelta(days=1)
+    after = reset_day + timedelta(days=1)
+    _, lookup, poll = _reset_allocator(mock_meter, hass, before, [6.0, None])
+
+    with caplog.at_level(logging.WARNING):
+        # Held back on the day itself, without asking.
+        assert await poll(freezer, f"{reset_day} 10:00:00+00:00", 2.0, reset_day) == 761.0
+        assert await poll(freezer, f"{reset_day} 20:00:00+00:00", 5.0, reset_day) == 761.0
+        lookup.assert_not_awaited()
+
+        # The day is over, but has no figure yet.
+        assert await poll(freezer, f"{after} 04:00:00+00:00", 6.0, after) == 761.0
+        lookup.return_value = [6.0, 5.5]
+        # The answer about the first fall also covers the newest reading.
+        assert await poll(freezer, f"{after} 10:00:00+00:00", 20.0, after) == 20.0
+
+    lookup.assert_awaited_with(
+        "12345", "O", dt_util.start_of_local_day(before), dt_util.start_of_local_day(after)
+    )
+    assert "reported a decrease" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "reset_day", [date(2026, 1, 1), date(2026, 3, 25), date(2026, 6, 1)]
+)
+@pytest.mark.parametrize("today", [0.0, 1.0])
+async def test_a_reset_is_accepted_the_same_day_after_a_second_low_reading(
+    hass: HomeAssistant, mock_meter, freezer, reset_day, today
+):
+    """The readings Brunata had for a real reset: 775 at 23:58, 0 at 02:00 and
+    1 at 03:58. Brunata keeps a whole-number figure for the current day."""
+    await hass.config.async_set_time_zone("Europe/Copenhagen")
+    before = reset_day - timedelta(days=1)
+    _, lookup, poll = _reset_allocator(
+        mock_meter, hass, before, [6.0, today], value=775.0
+    )
+    midnight = dt_util.start_of_local_day(reset_day)
+
+    first = midnight + timedelta(hours=2)
+    for hours in (2, 3):
+        # The same reading twice is still only one reading.
+        now = midnight + timedelta(hours=hours, minutes=59)
+        assert await poll(freezer, now, 0.0, reset_day, first) == 775.0
+    lookup.assert_not_awaited()
+
+    second = midnight + timedelta(hours=3, minutes=58)
+    now = midnight + timedelta(hours=4, minutes=59)
+    assert await poll(freezer, now, 1.0, reset_day, second) == 1.0
+    assert lookup.await_count == 1
+
+
+@pytest.mark.parametrize("today", [None, -775.0, 0.0])
+async def test_an_unfinished_day_is_not_a_final_no(
+    hass: HomeAssistant, mock_meter, caplog, freezer, today
+):
+    """Brunata may have no figure, or not yet the right one, for today."""
+    day, after = date(2026, 3, 25), date(2026, 3, 26)
+    _, lookup, poll = _reset_allocator(
+        mock_meter, hass, date(2026, 3, 24), [0.0, today]
+    )
+    with caplog.at_level(logging.WARNING):
+        for hour in (10, 12, 14):
+            now = datetime(2026, 3, 25, hour, tzinfo=UTC)
+            assert await poll(freezer, now, 5.0 + hour, day, now) == 761.0
+        assert lookup.await_count == 2
+
+        lookup.return_value = [0.0, 20.0]
+        now = datetime(2026, 3, 26, 12, tzinfo=UTC)
+        assert await poll(freezer, now, 24.0, after, now) == 24.0
+    assert "reported a decrease" not in caplog.text
+
+
+async def test_an_old_value_dated_on_the_day_of_the_reset_does_not_block_it(
+    hass: HomeAssistant, mock_meter, freezer
+):
+    """A reading from 1 January before the reset at 02:00."""
+    day = date(2027, 1, 1)
+    _, lookup, poll = _reset_allocator(mock_meter, hass, date(2026, 12, 31), [6.0])
+    assert await poll(freezer, "2027-01-01 01:30:00+00:00", 761.4, day) == 761.4
+    assert await poll(freezer, "2027-01-01 10:00:00+00:00", 2.0, day) == 761.4
+    assert await poll(freezer, "2027-01-02 10:00:00+00:00", 9.0, date(2027, 1, 2)) == 9.0
+    assert lookup.await_count == 1
+
+
+async def test_a_restart_while_waiting_only_delays_the_reset(
+    hass: HomeAssistant, mock_meter, freezer
+):
+    """The first fall is not stored, so the newest reading takes its place."""
+    entity, _, poll = _reset_allocator(
+        mock_meter, hass, date(2026, 3, 24), [6.0, 6.0, 6.0]
+    )
+    await poll(freezer, "2026-03-25 10:00:00+00:00", 2.0, date(2026, 3, 25))
+    entity._pending_fall = None
+    day = date(2026, 3, 26)
+    assert await poll(freezer, "2026-03-26 10:00:00+00:00", 9.0, day) == 761.0
+    day = date(2026, 3, 27)
+    assert await poll(freezer, "2026-03-27 10:00:00+00:00", 14.0, day) == 14.0
+
+
+async def test_a_brief_fall_at_new_year_is_not_taken_as_a_reset(
+    hass: HomeAssistant, mock_meter, freezer
+):
+    day = date(2027, 1, 1)
+    _, lookup, poll = _reset_allocator(mock_meter, hass, date(2026, 12, 31), [6.0, 6.0])
+    assert await poll(freezer, "2027-01-01 10:00:00+00:00", 0.0, day) == 761.0
+    assert await poll(freezer, "2027-01-01 11:00:00+00:00", 760.9, day) == 761.0
+    assert await poll(freezer, "2027-01-01 12:00:00+00:00", 761.5, day) == 761.5
+    lookup.assert_not_awaited()
+
+
+async def test_a_misreading_on_a_meter_read_once_a_day_is_not_a_reset(
+    hass: HomeAssistant, mock_meter, freezer
+):
+    """The day is over before the next reading corrects it. Brunata may leave
+    the misreading out of its figures, so they do not reveal it."""
+    _, lookup, poll = _reset_allocator(
+        mock_meter, hass, date(2026, 3, 24), [0.0, 0.0]
+    )
+    low = date(2026, 3, 25)
+    assert await poll(freezer, "2026-03-25 01:59:00+00:00", 0.0, low) == 761.0
+    assert await poll(freezer, "2026-03-26 00:30:00+00:00", 0.0, low) == 761.0
+    day = date(2026, 3, 26)
+    assert await poll(freezer, "2026-03-26 01:59:00+00:00", 761.0, day) == 761.0
+    lookup.assert_not_awaited()
+
+
+async def test_a_reset_without_a_second_reading_is_decided_after_two_days(
+    hass: HomeAssistant, mock_meter, freezer
+):
+    _, _, poll = _reset_allocator(mock_meter, hass, date(2026, 3, 24), [0.0, 0.0])
+    day = date(2026, 3, 25)
+    assert await poll(freezer, "2026-03-25 10:00:00+00:00", 0.0, day) == 761.0
+    assert await poll(freezer, "2026-03-26 10:00:00+00:00", 0.0, day) == 761.0
+    assert await poll(freezer, "2026-03-27 10:00:00+00:00", 0.0, day) == 0.0
+
+
+async def test_a_fall_brunata_declines_at_new_year_is_rejected(
+    hass: HomeAssistant, mock_meter, caplog, freezer
+):
+    day, after = date(2027, 1, 1), date(2027, 1, 2)
+    _, _, poll = _reset_allocator(mock_meter, hass, date(2026, 12, 31), [6.0, -761.0])
+    await poll(freezer, "2027-01-01 10:00:00+00:00", 0.0, day)
+    assert await poll(freezer, "2027-01-02 10:00:00+00:00", 0.0, after) == 761.0
+    assert caplog.text.count("reported a decrease") == 1
+
+
+@pytest.mark.parametrize(
+    "answer", [None, [6.0], [6.0, None], BrunataConnectionError("down")]
+)
+@pytest.mark.parametrize(
+    ("baseline_day", "accepted"),
+    [(date(2026, 12, 31), True), (date(2026, 3, 24), False)],
+)
+async def test_without_an_answer_the_turn_of_the_year_decides_after_two_days(
+    hass: HomeAssistant, mock_meter, caplog, freezer, answer, baseline_day, accepted
+):
+    """On any other date the user is warned instead. Readings keep coming, so
+    the two days count from the first fall."""
+    entity, lookup, poll = _reset_allocator(mock_meter, hass, baseline_day, answer)
+    if isinstance(answer, Exception):
+        lookup.side_effect = answer
+    first, second, third = (baseline_day + timedelta(days=n) for n in (1, 2, 3))
+
+    await poll(freezer, f"{first} 10:00:00+00:00", 1.0, first)
+    assert await poll(freezer, f"{second} 10:00:00+00:00", 5.0, second) == 761.0
+    assert "reported a decrease" not in caplog.text
+
+    result = await poll(freezer, f"{third} 10:00:00+00:00", 9.0, third)
+    assert result == (9.0 if accepted else 761.0)
+    assert caplog.text.count("reported a decrease") == (0 if accepted else 1)
+
+
+async def test_an_older_reading_does_not_replace_a_newer_one(
+    hass: HomeAssistant, mock_meter, freezer
+):
+    """Last year's value coming back would count the whole year again."""
+    _, _, poll = _reset_allocator(
+        mock_meter, hass, date(2027, 1, 2), [0.0, 0.0], value=5.0
+    )
+    now = "2027-01-02 12:00:00+00:00"
+    assert await poll(freezer, now, 761.0, date(2026, 12, 31)) == 5.0
+    assert await poll(freezer, now, 5.4, date(2027, 1, 2)) == 5.4
+
+
+async def test_a_last_date_in_the_future_does_not_block_new_readings(
+    hass: HomeAssistant, mock_meter, freezer
+):
+    _, _, poll = _reset_allocator(
+        mock_meter, hass, date(2099, 1, 1), [0.0, 0.0], value=5.0
+    )
+    assert (
+        await poll(freezer, "2027-01-02 12:00:00+00:00", 6.0, date(2027, 1, 2)) == 6.0
+    )
 
 
 async def test_an_allocator_without_an_allocation_unit_is_not_asked_about(
