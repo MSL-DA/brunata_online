@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+import re
+
+# An email address, also with a percent-encoded @.
+_EMAIL_RE = re.compile(r"""[^\s"'<>(),;:/?&=]+(?:@|%40)[^\s"'<>(),;:/?&=]+""", re.IGNORECASE)
+
 
 class BrunataError(Exception):
-    """Base class for every error this package raises."""
+    """Base class for every error this package raises.
+
+    The message can quote Brunata's own text and reaches the log and the
+    diagnostics download, so an email address in it is removed here.
+    """
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(_EMAIL_RE.sub("**REDACTED**", message))
 
 
 class BrunataAuthError(BrunataError):

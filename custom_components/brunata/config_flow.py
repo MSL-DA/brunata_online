@@ -21,7 +21,7 @@ from .api import (
     BrunataAuthError,
     BrunataConnectionError,
 )
-from .const import DEVICE_ID_PREFIX, DOMAIN
+from .const import DEVICE_ID_PREFIX, DOMAIN, ENTRY_TITLE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,11 +29,6 @@ _LOGGER = logging.getLogger(__name__)
 def _normalise_email(email: str) -> str:
     """Return the email stripped and lowercased, as it is stored and sent."""
     return email.strip().lower()
-
-
-def _entry_title(email: str) -> str:
-    """Return the entry title for an account."""
-    return f"Brunata ({email})"
 
 
 # Masked password field and email keyboard; also helps password managers.
@@ -68,7 +63,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
     finally:
         await client.async_close()
 
-    return {"title": _entry_title(data[CONF_EMAIL])}
+    return {"title": ENTRY_TITLE}
 
 
 def _meter_ids_with_a_device(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
@@ -134,8 +129,10 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 **user_input,
                 CONF_EMAIL: _normalise_email(user_input[CONF_EMAIL]),
             }
-            await self.async_set_unique_id(user_input[CONF_EMAIL])
-            self._abort_if_unique_id_configured()
+            # No unique_id: the only candidate is the email, and Home Assistant
+            # can log a unique_id.
+            if self._address_is_configured(user_input[CONF_EMAIL]):
+                return self.async_abort(reason="already_configured")
             try:
                 info = await validate_input(self.hass, user_input)
                 _LOGGER.debug("Config entry created")
@@ -207,8 +204,9 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Change the password or the email address.
 
         Changing the address keeps the statistics: the registries are keyed on
-        entry_id and meter ids, not the address. A new address is accepted only
-        if its account reports every meter this entry has a device for.
+        entry_id and meter ids, not the address, which is only kept in data. A
+        new address is accepted only if its account reports every meter this
+        entry has a device for.
         """
         entry = self._get_reconfigure_entry()
         # Entries created before 1.4.0 may hold an unnormalised address.
@@ -223,8 +221,7 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
             moving = email != current_email
 
-            if moving and self._address_belongs_to_another_entry(entry, email):
-                # Home Assistant would accept a duplicate unique_id.
+            if moving and self._address_is_configured(email, ignore=entry):
                 return self.async_abort(reason="account_already_configured")
 
             try:
@@ -254,11 +251,6 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     )
                     return self.async_abort(reason="meter_mismatch")
 
-                if moving:
-                    # async_update_reload_and_abort() only updates data.
-                    self.hass.config_entries.async_update_entry(
-                        entry, unique_id=email, title=_entry_title(email)
-                    )
                 _LOGGER.debug(
                     "Reconfiguration successful for entry %s", entry.entry_id
                 )
@@ -278,13 +270,19 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    def _address_belongs_to_another_entry(
-        self, entry: ConfigEntry, email: str
+    def _address_is_configured(
+        self, email: str, *, ignore: ConfigEntry | None = None
     ) -> bool:
-        """Return whether another Brunata entry already holds this address."""
+        """Return whether a Brunata entry, other than `ignore`, logs in as email.
+
+        Compares the normalised address, since an entry created before 1.4.0
+        may hold an unnormalised one.
+        """
         return any(
-            other.entry_id != entry.entry_id and other.unique_id == email
-            for other in self.hass.config_entries.async_entries(DOMAIN)
+            other is not ignore and _normalise_email(other.data[CONF_EMAIL]) == email
+            for other in self.hass.config_entries.async_entries(
+                DOMAIN, include_ignore=False
+            )
         )
 
 

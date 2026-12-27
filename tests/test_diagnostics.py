@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.brunata.api import BrunataApiError
+from custom_components.brunata.api import BrunataApiError, BrunataConnectionError
 from custom_components.brunata.const import DOMAIN
 from custom_components.brunata.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -200,3 +200,31 @@ async def test_diagnostics_serialises_dates_as_strings(
 
     assert meter["reading_date"] == mock_meter.reading_date.isoformat()
     assert meter["mounting_date"] == mock_meter.mounting_date.isoformat()
+
+
+async def test_diagnostics_shows_an_outage(
+    hass: HomeAssistant, mock_brunata_client, mock_meter
+):
+    """A connection failure leaves last_update_success True."""
+    entry = await _setup(hass, mock_brunata_client, mock_meter)
+    coordinator = entry.runtime_data
+    mock_brunata_client.async_get_meters = AsyncMock(
+        side_effect=BrunataConnectionError("Cannot reach Brunata: down")
+    )
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+
+    report = (await async_get_config_entry_diagnostics(hass, entry))["coordinator"]
+    assert report["last_update_success"] is True
+    assert report["consecutive_connection_failures"] == 2
+    assert report["last_connection_error"] == "Cannot reach Brunata: down"
+    assert report["last_success"] == coordinator.last_success.isoformat()
+    assert report["rate_limited_until"] is None
+
+    mock_brunata_client.async_get_meters = AsyncMock(
+        return_value={"12345": mock_meter}
+    )
+    await coordinator.async_refresh()
+    report = (await async_get_config_entry_diagnostics(hass, entry))["coordinator"]
+    assert report["consecutive_connection_failures"] == 0
+    assert report["last_connection_error"] is None

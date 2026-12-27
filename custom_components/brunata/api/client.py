@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 from .auth import BrunataAuth
 from .const import API_URL, DEFAULT_HEADERS, LOCALE, REFERER_URL, REQUEST_TIMEOUT
 from .errors import BrunataApiError, BrunataAuthError
-from .http import _payload, async_request
+from .http import _payload, _token_was_refused, async_request
 from .models import BrunataMeter, ParseReport
 from .parse import _parse_daily_consumption, _parse_meters
 
@@ -166,18 +166,20 @@ class BrunataApiClient:
     async def _async_authenticated_get(
         self, url: str, params: dict[str, str] | None = None
     ) -> httpx.Response:
-        """GET an API endpoint, retrying once with a fresh login on 401/403.
+        """GET an API endpoint, retrying once with a fresh login.
 
-        A cached token can be rejected even though it looks valid. Only a 401
-        after the fresh login means the credentials are wrong. A 403 then is
-        not: the login just succeeded, and bot protection also answers 403.
+        A cached token can be rejected even though it looks valid, with 401,
+        403 or an error body and HTTP 200. After the fresh login a 401 or the
+        error body, which _payload() raises, means the credentials are wrong.
+        A 403 does not: the login just succeeded, and bot protection also
+        answers 403.
         """
         response = await self._async_get(url, force_login=False, params=params)
-        if response.status_code not in (401, 403):
+        if not _token_was_refused(response):
             return response
 
         _LOGGER.warning(
-            "Brunata returned %s with a cached token — retrying once with a "
+            "Brunata refused a cached token (HTTP %s) — retrying once with a "
             "fresh login",
             response.status_code,
         )

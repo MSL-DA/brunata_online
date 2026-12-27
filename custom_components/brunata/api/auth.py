@@ -1,10 +1,12 @@
 """The Keycloak login and the tokens.
 
-At most three requests, usually none:
+At most four requests, usually none:
 
     a usable access token          no request
     an expired one, refresh held   one POST to the token endpoint
     neither, or a forced login     authorize, credentials, code exchange
+
+Four when the refresh token is rejected and the full login follows.
 """
 
 from __future__ import annotations

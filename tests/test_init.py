@@ -543,3 +543,97 @@ async def test_a_cancelled_setup_still_closes_the_client(
         await async_setup_entry(hass, entry)
 
     assert mock_brunata_client.async_close.called
+
+
+# --- the email must never reach the log -----------------------------------
+
+EMAIL = "Private.Person@example.com"
+
+
+def _entry_from_1_6_6(hass: HomeAssistant, title: str) -> MockConfigEntry:
+    """An entry as 1.6.6 and earlier stored it."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=title,
+        unique_id=EMAIL.lower(),
+        data={"email": EMAIL, "password": "password123"},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        (f"Brunata ({EMAIL})", "Brunata"),
+        # The address was changed outside the title, or typed by the user.
+        ("Brunata (old@example.com)", "Brunata"),
+        (f"Home {EMAIL.upper()}", "Brunata"),
+        # The user's own name is kept.
+        ("Summer house", "Summer house"),
+    ],
+)
+async def test_the_email_is_removed_from_an_existing_entry(
+    hass: HomeAssistant, mock_brunata_client, title, expected
+):
+    entry = _entry_from_1_6_6(hass, title)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.title == expected
+    assert entry.unique_id is None
+    assert entry.data == {"email": EMAIL, "password": "password123"}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        None,
+        BrunataAuthError(f"Brunata authentication failed: unknown user {EMAIL}"),
+        BrunataConnectionError(f"Cannot reach Brunata: {EMAIL}"),
+        BrunataApiError(f"Brunata returned error 1: {EMAIL}", 500),
+        BrunataApiError("rate limit", 429, 7200),
+        RuntimeError("unexpected"),
+    ],
+)
+async def test_the_email_never_reaches_the_log(
+    hass: HomeAssistant, mock_brunata_client, caplog, error
+):
+    """Every logger at DEBUG, through setup, a failed poll, reload and the
+    login dialog. Home Assistant logs the title and the ConfigEntry itself."""
+    caplog.set_level(logging.DEBUG)
+    entry = _entry_from_1_6_6(hass, f"Brunata ({EMAIL})")
+
+    mock_brunata_client.async_get_meters = AsyncMock(side_effect=error, return_value={})
+    mock_brunata_client.async_validate_credentials = AsyncMock(side_effect=error)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # A failure while loaded.
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={})
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    if entry.state is ConfigEntryState.LOADED:
+        mock_brunata_client.async_get_meters = AsyncMock(
+            side_effect=error, return_value={}
+        )
+        for _ in range(4):
+            await entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+
+    await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "user"},
+        data={"email": f"2{EMAIL}", "password": "password123"},
+    )
+    await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reconfigure", "entry_id": entry.entry_id},
+        data={"email": f"3{EMAIL}", "password": "password123"},
+    )
+    await hass.async_block_till_done()
+    logging.getLogger("test").debug("%r", entry)
+
+    assert "brunata" in caplog.text
+    assert "private.person" not in caplog.text.lower()

@@ -146,3 +146,29 @@ async def test_the_warning_is_repeated_once_a_day_and_reset_by_success(
     await coordinator._async_update_data()
     await coordinator._async_update_data()
     assert len(_warnings(caplog)) == 2
+
+
+async def test_a_manual_refresh_does_not_call_brunata_during_a_pause(
+    coordinator, mock_brunata_client, mock_meter, freezer: FrozenDateTimeFactory
+):
+    """homeassistant.update_entity refreshes without asking async_should_poll()."""
+    mock_brunata_client.async_get_meters = AsyncMock(
+        side_effect=BrunataApiError("rate limit", 429, 7200)
+    )
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": mock_meter})
+    with pytest.raises(UpdateFailed, match="rate-limited"):
+        await coordinator._async_update_data()
+    assert mock_brunata_client.async_get_meters.await_count == 0
+
+    freezer.tick(timedelta(hours=2, seconds=1))
+    assert await coordinator._async_update_data() == {"12345": mock_meter}
+
+
+async def test_a_shorter_pause_does_not_replace_a_longer_one(coordinator):
+    coordinator.async_start_rate_limit_pause(7200)
+    until = coordinator.rate_limited_until
+    coordinator.async_start_rate_limit_pause(60)
+    assert coordinator.rate_limited_until == until

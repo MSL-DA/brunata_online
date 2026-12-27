@@ -121,7 +121,7 @@ def _meter_item(meter_id="12345", *, dismounted=None, reading=True, value=42.0):
     """One entry shaped like the real /consumer/metersforconsumer payload."""
     return {
         "meterId": int(meter_id) if str(meter_id).isdigit() else meter_id,
-        "placement": "Koldt vand",
+        "placement": "Cold water",
         "meterNo": f"M{meter_id}",
         "meterType": 2,
         "mountingDate": "2018-10-23T14:10:40+02:00",
@@ -804,8 +804,8 @@ def test_non_list_payload_raises_api_error():
 
 def test_placement_is_read_from_the_payload():
     """The label the customer set in Brunata's own UI. It becomes the device
-    name, so "Koldt vand" beats "Water (7822808)"."""
-    assert _parse([_meter_item("abc")])["abc"].placement == "Koldt vand"
+    name, so "Cold water" beats "Water (7822808)"."""
+    assert _parse([_meter_item("abc")])["abc"].placement == "Cold water"
 
 
 @pytest.mark.parametrize("placement", [None, "", 42])
@@ -1114,8 +1114,40 @@ async def test_a_rejected_token_is_retried_once_with_a_fresh_login(status):
     )
 
     assert response.status_code == 200
-    # The retry is a *forced* login: without it, _async_login() would hand back
+    # The retry is a *forced* login: without it, async_ensure_token() would hand back
     # the same cached token the server has just refused.
+    assert logins == [False, True]
+
+
+@pytest.mark.parametrize("refused_again", [False, True])
+async def test_a_token_refused_in_the_body_is_retried_with_a_fresh_login(refused_again):
+    """Brunata can refuse a token with HTTP 200 and an error body."""
+    refusal = {"errorCode": "WB_WEBSERVICES_0011", "errorMessage": "Not authorized"}
+    responses = [
+        FakeResponse(200, json_data=refusal),
+        FakeResponse(200, json_data=refusal if refused_again else []),
+    ]
+    logins: list[bool] = []
+
+    class FakeHttp:
+        async def request(self, method, url, **kwargs):
+            return responses.pop(0)
+
+    client = BrunataApiClient("user@example.com", "s3cret", FakeHttp())
+    client._lookup_tables_loaded = True
+
+    async def _fake_login(*, force=False):
+        logins.append(force)
+        _mark_logged_in(client)
+
+    client._auth.async_ensure_token = _fake_login
+
+    if refused_again:
+        with pytest.raises(BrunataAuthError):
+            await client.async_get_meters()
+    else:
+        assert await client.async_get_meters() == {}
+
     assert logins == [False, True]
 
 
@@ -1247,3 +1279,23 @@ async def test_unexpected_locale_payload_is_a_clean_error(payload):
 
     with pytest.raises(BrunataApiError):
         await client._async_ensure_lookup_tables()
+
+
+@pytest.mark.parametrize(
+    "address", ["first.last+1@example.com", "first.last%2B1%40example.com"]
+)
+def test_an_email_in_brunatas_own_message_is_removed(address):
+    """The message reaches the log and the diagnostics download."""
+    with pytest.raises(BrunataApiError) as caught:
+        _payload(
+            FakeResponse(
+                200, json_data={"errorCode": "X1", "errorMessage": f"No user <{address}>."}
+            )
+        )
+    assert "last" not in str(caught.value)
+    assert str(caught.value).startswith("Brunata returned error X1: No user <**REDACTED**>")
+
+
+def test_an_error_without_an_email_keeps_its_message():
+    text = "Unexpected redirect after login: https://online.brunata.com/x"
+    assert str(BrunataApiError(text)) == text
