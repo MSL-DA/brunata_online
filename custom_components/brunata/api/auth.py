@@ -71,15 +71,15 @@ def _expires_in_seconds(raw: Any) -> float | None:
     if raw is None:
         return None
     if isinstance(raw, bool):
-        _LOGGER.debug("Brunata sent an unreadable expires_in: %r", raw)
+        _LOGGER.debug("Brunata Online sent an unreadable expires_in: %r", raw)
         return None
     try:
         seconds = float(raw)
     except (TypeError, ValueError):
-        _LOGGER.debug("Brunata sent an unreadable expires_in: %r", raw)
+        _LOGGER.debug("Brunata Online sent an unreadable expires_in: %r", raw)
         return None
     if not math.isfinite(seconds):
-        _LOGGER.debug("Brunata sent a non-finite expires_in: %r", raw)
+        _LOGGER.debug("Brunata Online sent a non-finite expires_in: %r", raw)
         return None
     return seconds
 
@@ -105,7 +105,9 @@ def _checked_form_action(raw: str) -> str:
         where = f"{parsed.scheme or '?'}://{parsed.hostname or '?'}"
         if port not in (None, 443):
             where = f"{where}:{port}"
-        raise BrunataApiError(f"Brunata login form posts to {where} — the login flow has changed")
+        raise BrunataApiError(
+            f"Brunata Online login form posts to {where} — the login flow has changed"
+        )
     return action
 
 
@@ -121,7 +123,7 @@ def _login_step_failed(response: httpx.Response, step: str) -> BrunataApiError:
     """
     status = response.status_code
     return BrunataApiError(
-        f"Brunata {step} returned {status}",
+        f"Brunata Online {step} returned {status}",
         status,
         _retry_after_seconds(response) if status == 429 else None,
     )
@@ -169,13 +171,13 @@ class BrunataAuth:
         """
         if not isinstance(payload, dict):
             raise BrunataApiError(
-                "Brunata returned a token response that is not an object: "
+                "Brunata Online returned a token response that is not an object: "
                 f"{type(payload).__name__}"
             )
 
         access_token = payload.get("access_token")
         if not access_token:
-            raise BrunataApiError("Brunata returned no access token")
+            raise BrunataApiError("Brunata Online returned no access token")
 
         self._access_token = access_token
         self._token_type = payload.get("token_type") or "Bearer"
@@ -234,7 +236,7 @@ class BrunataAuth:
             raise _login_step_failed(response, "token endpoint")
         if response.status_code != 200:
             _LOGGER.debug(
-                "Brunata refresh token rejected (%s) — falling back to a full login",
+                "Brunata Online refresh token rejected (%s) — falling back to a full login",
                 response.status_code,
             )
             return False
@@ -244,7 +246,7 @@ class BrunataAuth:
         except BrunataApiError:
             return False
 
-        _LOGGER.debug("Brunata access token renewed via refresh token")
+        _LOGGER.debug("Brunata Online access token renewed via refresh token")
         return True
 
     async def _async_browser_login(self) -> None:
@@ -303,14 +305,14 @@ class BrunataAuth:
 
         # A live SSO session redirects straight back with a code and no form.
         if auth_code := _code_from_url(page.url):
-            _LOGGER.debug("Brunata SSO session still active — no login form needed")
+            _LOGGER.debug("Brunata Online SSO session still active — no login form needed")
             return auth_code
 
         # A missing form means the flow changed, not that the password is wrong.
         match = _LOGIN_FORM_ACTION_RE.search(page.text)
         if not match:
             raise BrunataApiError(
-                "Brunata login form not found — the login flow has changed"
+                "Brunata Online login form not found — the login flow has changed"
             )
 
         auth = await async_request(
@@ -330,7 +332,7 @@ class BrunataAuth:
             raise _login_step_failed(auth, "login form")
         if auth.status_code not in _LOGIN_ACCEPTED_STATUSES:
             raise BrunataAuthError(
-                "Brunata rejected the login — check the email and password"
+                "Brunata Online rejected the login — check the email and password"
             )
 
         # The credentials were accepted; an unexpected redirect is a changed flow.
@@ -342,7 +344,7 @@ class BrunataAuth:
 
         auth_code = _code_from_url(location)
         if not auth_code:
-            raise BrunataApiError("Brunata returned no authorization code")
+            raise BrunataApiError("Brunata Online returned no authorization code")
 
-        _LOGGER.debug("Brunata login form accepted the credentials")
+        _LOGGER.debug("Brunata Online login form accepted the credentials")
         return auth_code
