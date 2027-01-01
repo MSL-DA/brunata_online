@@ -42,7 +42,7 @@ See the [Wiki](https://github.com/MSL-DA/brunata_online/wiki) for details on [Us
 
 1. Open [Brunata in the Marketplace](https://my.home-assistant.io/redirect/marketplace_repository/?owner=MSL-DA&repository=brunata_online&category=integration), or go to **Settings** → **Marketplace** and search for **Brunata**
 2. Install the integration
-3. Enter your Brunata email and password
+3. Enter your Brunata Online email and password
 
 ### HACS — Home Assistant 2026.10 or older
 
@@ -52,4 +52,4 @@ See the [Wiki](https://github.com/MSL-DA/brunata_online/wiki) for details on [Us
 4. Go to **Settings** → **Devices & Services**
 5. Click **Add Integration**
 6. Search for **Brunata**
-7. Enter your Brunata email and password
+7. Enter your Brunata Online email and password
