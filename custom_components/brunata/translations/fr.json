@@ -6,13 +6,13 @@
           "email": "E-mail",
           "password": "Mot de passe"
         },
-        "description": "Veuillez saisir vos identifiants Brunata."
+        "description": "Veuillez saisir vos identifiants Brunata Online."
       },
       "reauth_confirm": {
         "data": {
           "password": "Mot de passe"
         },
-        "description": "Brunata n'accepte plus le mot de passe de {email}. Veuillez saisir le mot de passe actuel pour continuer."
+        "description": "Brunata Online n'accepte plus le mot de passe de {email}. Veuillez saisir le mot de passe actuel pour continuer."
       },
       "reconfigure": {
         "data": {
@@ -23,7 +23,7 @@
       }
     },
     "error": {
-      "cannot_connect": "Impossible de joindre Brunata ou d'obtenir une réponse exploitable. Réessayez plus tard.",
+      "cannot_connect": "Impossible de joindre Brunata Online ou d'obtenir une réponse exploitable. Réessayez plus tard.",
       "invalid_auth": "Identifiants incorrects",
       "unknown": "Erreur inattendue"
     },

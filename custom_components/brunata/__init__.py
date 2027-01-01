@@ -107,7 +107,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: BrunataConfigEntry) -> b
     """Set up Brunata from a config entry."""
     until = _rate_limits(hass).get(entry.entry_id)
     if until is not None and dt_util.utcnow() < until:
-        raise ConfigEntryNotReady(f"Brunata rate-limited this integration until {until}")
+        raise ConfigEntryNotReady(f"Brunata Online rate-limited this integration until {until}")
 
     client = await BrunataApiClient.async_create(
         hass, entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]
@@ -286,7 +286,7 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
             return
         self.rate_limited_until = until
         _LOGGER.warning(
-            "Brunata rate-limited this integration; not polling again until %s", until
+            "Brunata Online rate-limited this integration; not polling again until %s", until
         )
 
     def _log_connection_failure(self) -> None:
@@ -297,12 +297,12 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
             self._last_failure_warning is not None
             and now - self._last_failure_warning < _FAILURE_WARNING_INTERVAL
         ):
-            _LOGGER.info("Cannot reach Brunata — keeping last known values")
+            _LOGGER.info("Cannot reach Brunata Online — keeping last known values")
             return
         self._last_failure_warning = now
         _LOGGER.warning(
-            "Cannot reach Brunata: %d polls in a row have failed, last successful "
-            "update %s. The sensors keep their last known values until Brunata "
+            "Cannot reach Brunata Online: %d polls in a row have failed, last successful "
+            "update %s. The sensors keep their last known values until Brunata Online "
             "answers again",
             self.consecutive_failures,
             self.last_success,
@@ -319,7 +319,7 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         if self.rate_limited_until is not None:
             if now < self.rate_limited_until:
                 _LOGGER.debug(
-                    "Skipping this poll: Brunata rate-limited us until %s",
+                    "Skipping this poll: Brunata Online rate-limited us until %s",
                     self.rate_limited_until,
                 )
                 return False
@@ -334,7 +334,7 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         # (homeassistant.update_entity).
         if self.is_rate_limited:
             raise UpdateFailed(
-                f"Brunata rate-limited this integration until {self.rate_limited_until}"
+                f"Brunata Online rate-limited this integration until {self.rate_limited_until}"
             )
 
         try:
@@ -357,7 +357,7 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         self.last_parse = self.client.last_parse_report()
         if self._last_failure_warning is not None:
             _LOGGER.info(
-                "Brunata answers again after %d failed polls", self.consecutive_failures
+                "Brunata Online answers again after %d failed polls", self.consecutive_failures
             )
         self.consecutive_failures = 0
         self._last_failure_warning = None

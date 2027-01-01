@@ -791,7 +791,7 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
             return True
 
         _LOGGER.debug(
-            "Meter %s fell from %s to %s on %s; asking Brunata whether that "
+            "Meter %s fell from %s to %s on %s; asking Brunata Online whether that "
             "was the annual reset",
             self._meter_id,
             baseline_value,
@@ -827,7 +827,7 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
             if isinstance(err, BrunataApiError) and err.status == 429:
                 self.coordinator.async_start_rate_limit_pause(err.retry_after)
             _LOGGER.debug(
-                "Meter %s: could not ask Brunata about the fall, will ask "
+                "Meter %s: could not ask Brunata Online about the fall, will ask "
                 "again at the next poll: %s",
                 self._meter_id,
                 err,
@@ -852,7 +852,7 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
             is_reset = None
         if is_reset is None:
             _LOGGER.debug(
-                "Meter %s: Brunata has no complete consumption for the fall yet, "
+                "Meter %s: Brunata Online has no complete consumption for the fall yet, "
                 "will ask again at the next poll",
                 self._meter_id,
             )

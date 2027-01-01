@@ -58,7 +58,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
     except BrunataConnectionError as err:
         raise CannotConnect from err
     except BrunataApiError as err:
-        _LOGGER.error("Brunata rejected the login attempt: %s", err)
+        _LOGGER.error("Brunata Online rejected the login attempt: %s", err)
         raise CannotConnect from err
     finally:
         await client.async_close()
@@ -104,7 +104,7 @@ async def _async_missing_meters(
     except BrunataConnectionError as err:
         raise CannotConnect from err
     except BrunataApiError as err:
-        _LOGGER.error("Brunata rejected the meter lookup: %s", err)
+        _LOGGER.error("Brunata Online rejected the meter lookup: %s", err)
         raise CannotConnect from err
     finally:
         await client.async_close()

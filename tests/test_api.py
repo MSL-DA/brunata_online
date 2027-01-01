@@ -1293,7 +1293,7 @@ def test_an_email_in_brunatas_own_message_is_removed(address):
             )
         )
     assert "last" not in str(caught.value)
-    assert str(caught.value).startswith("Brunata returned error X1: No user <**REDACTED**>")
+    assert str(caught.value).startswith("Brunata Online returned error X1: No user <**REDACTED**>")
 
 
 def test_an_error_without_an_email_keeps_its_message():

@@ -26,10 +26,10 @@ def _retry_after_seconds(response: httpx.Response) -> float | None:
     try:
         seconds = float(str(raw).strip())
     except ValueError:
-        _LOGGER.debug("Brunata sent an unreadable Retry-After: %r", raw)
+        _LOGGER.debug("Brunata Online sent an unreadable Retry-After: %r", raw)
         return None
     if not math.isfinite(seconds):
-        _LOGGER.debug("Brunata sent a non-finite Retry-After: %r", raw)
+        _LOGGER.debug("Brunata Online sent a non-finite Retry-After: %r", raw)
         return None
     return seconds if seconds > 0 else None
 
@@ -63,19 +63,19 @@ def _payload(response: httpx.Response) -> Any:
 
     if status == 429:
         raise BrunataApiError(
-            f"Brunata rate limit reached ({status})",
+            f"Brunata Online rate limit reached ({status})",
             status,
             _retry_after_seconds(response),
         )
     if status >= 500:
-        raise BrunataApiError(f"Brunata server error ({status})", status)
+        raise BrunataApiError(f"Brunata Online server error ({status})", status)
     if status == 404:
-        raise BrunataApiError(f"Brunata endpoint not found ({status})", status)
+        raise BrunataApiError(f"Brunata Online endpoint not found ({status})", status)
 
     try:
         payload = response.json()
     except ValueError as err:
-        raise BrunataApiError(f"Brunata returned invalid JSON: {err}", status) from err
+        raise BrunataApiError(f"Brunata Online returned invalid JSON: {err}", status) from err
 
     # Brunata reports some errors with HTTP 200 and an error body.
     if isinstance(payload, dict) and (
@@ -84,8 +84,8 @@ def _payload(response: httpx.Response) -> Any:
         code = payload.get("errorCode")
         message = payload.get("errorMessage")
         if _is_not_authorized(payload):
-            raise BrunataAuthError(f"Brunata authentication failed: {message}")
-        raise BrunataApiError(f"Brunata returned error {code}: {message}", status)
+            raise BrunataAuthError(f"Brunata Online authentication failed: {message}")
+        raise BrunataApiError(f"Brunata Online returned error {code}: {message}", status)
 
     return payload
 
@@ -102,4 +102,4 @@ async def async_request(
     try:
         return await client.request(method, url, **kwargs)
     except httpx.RequestError as err:
-        raise BrunataConnectionError(f"Cannot reach Brunata: {err}") from err
+        raise BrunataConnectionError(f"Cannot reach Brunata Online: {err}") from err

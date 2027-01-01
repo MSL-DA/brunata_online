@@ -8,4 +8,4 @@ contact_links:
     about: Often expected behaviour. This page explains when, and what to check if it is not.
   - name: A graph shows 0 right after setup
     url: https://github.com/MSL-DA/brunata_online/wiki/Using-the-sensors#graph-shows-0-right-after-setup
-    about: Expected behaviour until Brunata delivers a second reading.
+    about: Expected behaviour until Brunata Online delivers a second reading.

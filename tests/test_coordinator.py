@@ -84,7 +84,7 @@ async def test_api_error_fails_the_update(coordinator, mock_brunata_client, mock
     fix, so it is reported rather than papered over with stale data."""
     coordinator.data = {"12345": mock_meter}
     mock_brunata_client.async_get_meters = AsyncMock(
-        side_effect=BrunataApiError("Brunata rate limit reached", 429)
+        side_effect=BrunataApiError("Brunata Online rate limit reached", 429)
     )
 
     with pytest.raises(UpdateFailed, match="rate limit"):
