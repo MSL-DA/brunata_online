@@ -93,7 +93,7 @@ async def test_diagnostics_reports_the_http_status_of_the_last_failure(
     coordinator = entry.runtime_data
 
     mock_brunata_client.async_get_meters.side_effect = BrunataApiError(
-        "Brunata rate limit reached (429)", 429
+        "Brunata Online rate limit reached (429)", 429
     )
     await coordinator.async_refresh()
 
@@ -115,7 +115,7 @@ async def test_diagnostics_status_is_none_for_a_failure_without_one(
     coordinator = entry.runtime_data
 
     mock_brunata_client.async_get_meters.side_effect = BrunataApiError(
-        "Brunata login form not found — the login flow has changed"
+        "Brunata Online login form not found — the login flow has changed"
     )
     await coordinator.async_refresh()
 
@@ -209,7 +209,7 @@ async def test_diagnostics_shows_an_outage(
     entry = await _setup(hass, mock_brunata_client, mock_meter)
     coordinator = entry.runtime_data
     mock_brunata_client.async_get_meters = AsyncMock(
-        side_effect=BrunataConnectionError("Cannot reach Brunata: down")
+        side_effect=BrunataConnectionError("Cannot reach Brunata Online: down")
     )
     await coordinator.async_refresh()
     await coordinator.async_refresh()
@@ -217,7 +217,7 @@ async def test_diagnostics_shows_an_outage(
     report = (await async_get_config_entry_diagnostics(hass, entry))["coordinator"]
     assert report["last_update_success"] is True
     assert report["consecutive_connection_failures"] == 2
-    assert report["last_connection_error"] == "Cannot reach Brunata: down"
+    assert report["last_connection_error"] == "Cannot reach Brunata Online: down"
     assert report["last_success"] == coordinator.last_success.isoformat()
     assert report["rate_limited_until"] is None
 
