@@ -78,7 +78,7 @@ def _as_text(raw: Any) -> str:
 def _warn_unresolved_code(what: str, code: str, table_size: int) -> None:
     """Warn about an unresolved lookup code, once per process."""
     _LOGGER.warning(
-        "Brunata %s code %r does not resolve in the lookup table (%s entries).",
+        "Brunata Online %s code %r does not resolve in the lookup table (%s entries).",
         what,
         code,
         table_size,
@@ -197,7 +197,7 @@ def _parse_daily_consumption(
         )
     lines = payload.get("consumptionLines")
     if not isinstance(lines, list):
-        raise BrunataApiError("Brunata consumption payload carried no consumptionLines")
+        raise BrunataApiError("Brunata Online consumption payload carried no consumptionLines")
 
     for line in lines:
         if not isinstance(line, dict):
@@ -219,7 +219,7 @@ def _parse_daily_consumption(
                 # Not skipped: the skipped day could be the negative one that
                 # rejects a fall.
                 raise BrunataApiError(
-                    f"Brunata consumption day without a time zone: {value.get('fromDate')!r}"
+                    f"Brunata Online consumption day without a time zone: {value.get('fromDate')!r}"
                 )
             if from_date is None or not start <= from_date < end:
                 continue
@@ -241,7 +241,7 @@ def _parse_meters(
             f"Expected a list of meters, got {type(payload).__name__}"
         )
 
-    _LOGGER.debug("Brunata returned %s raw item(s)", len(payload))
+    _LOGGER.debug("Brunata Online returned %s raw item(s)", len(payload))
 
     meters: dict[str, BrunataMeter] = {}
     unresolved_units: set[str] = set()
@@ -337,7 +337,7 @@ def _parse_meters(
             ),
         )
 
-    _LOGGER.debug("Parsed %s meters from Brunata", len(meters))
+    _LOGGER.debug("Parsed %s meters from Brunata Online", len(meters))
     return ParsedMeters(
         meters, ParseReport(frozenset(unresolved_units), len(payload))
     )
