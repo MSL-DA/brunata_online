@@ -240,7 +240,7 @@ async def test_a_failed_update_leaves_the_previous_parse_report_alone(
     before = coordinator.last_parse
 
     mock_brunata_client.async_get_meters = AsyncMock(
-        side_effect=BrunataApiError("Brunata server error (503)", 503)
+        side_effect=BrunataApiError("Brunata Online server error (503)", 503)
     )
     mock_brunata_client.last_parse_report.return_value = ParseReport(frozenset(), 0)
     await coordinator.async_refresh()
@@ -262,7 +262,7 @@ async def test_nothing_is_removable_while_the_last_update_failed(
     )
 
     mock_brunata_client.async_get_meters = AsyncMock(
-        side_effect=BrunataApiError("Brunata rate limit reached", 429)
+        side_effect=BrunataApiError("Brunata Online rate limit reached", 429)
     )
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
@@ -403,7 +403,7 @@ async def test_a_rate_limit_is_honoured_to_the_second(
     coordinator = entry.runtime_data
 
     mock_brunata_client.async_get_meters = AsyncMock(
-        side_effect=BrunataApiError("Brunata rate limit reached (429)", 429, 7200)
+        side_effect=BrunataApiError("Brunata Online rate limit reached (429)", 429, 7200)
     )
     await coordinator.async_refresh()
     assert coordinator.last_update_success is False
@@ -424,7 +424,7 @@ async def test_a_rate_limit_without_retry_after_lets_the_next_tick_through(
 
     tick = dt_util.utcnow()
     mock_brunata_client.async_get_meters = AsyncMock(
-        side_effect=BrunataApiError("Brunata rate limit reached (429)", 429)
+        side_effect=BrunataApiError("Brunata Online rate limit reached (429)", 429)
     )
     await coordinator.async_refresh()
 
@@ -446,7 +446,7 @@ async def test_a_rate_limit_longer_than_a_day_is_capped(
 
     mock_brunata_client.async_get_meters = AsyncMock(
         side_effect=BrunataApiError(
-            "Brunata rate limit reached (429)", 429, retry_after
+            "Brunata Online rate limit reached (429)", 429, retry_after
         )
     )
     await coordinator.async_refresh()
@@ -464,7 +464,7 @@ async def test_a_rate_limit_at_setup_survives_the_setup_retry(
     freezer.move_to("2026-08-27 10:00:00+00:00")
     entry = _entry(hass)
     mock_brunata_client.async_get_meters = AsyncMock(
-        side_effect=BrunataApiError("Brunata rate limit reached (429)", 429, 7200)
+        side_effect=BrunataApiError("Brunata Online rate limit reached (429)", 429, 7200)
     )
     assert not await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -495,7 +495,7 @@ async def test_other_errors_do_not_hold_the_schedule(
     coordinator = entry.runtime_data
 
     mock_brunata_client.async_get_meters = AsyncMock(
-        side_effect=BrunataApiError("Brunata server error (503)", 503)
+        side_effect=BrunataApiError("Brunata Online server error (503)", 503)
     )
     await coordinator.async_refresh()
 
@@ -590,9 +590,9 @@ async def test_the_email_is_removed_from_an_existing_entry(
     "error",
     [
         None,
-        BrunataAuthError(f"Brunata authentication failed: unknown user {EMAIL}"),
-        BrunataConnectionError(f"Cannot reach Brunata: {EMAIL}"),
-        BrunataApiError(f"Brunata returned error 1: {EMAIL}", 500),
+        BrunataAuthError(f"Brunata Online authentication failed: unknown user {EMAIL}"),
+        BrunataConnectionError(f"Cannot reach Brunata Online: {EMAIL}"),
+        BrunataApiError(f"Brunata Online returned error 1: {EMAIL}", 500),
         BrunataApiError("rate limit", 429, 7200),
         RuntimeError("unexpected"),
     ],
