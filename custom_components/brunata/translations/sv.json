@@ -6,13 +6,13 @@
           "email": "E-post",
           "password": "Lösenord"
         },
-        "description": "Ange dina Brunata-uppgifter."
+        "description": "Ange dina inloggningsuppgifter för Brunata Online."
       },
       "reauth_confirm": {
         "data": {
           "password": "Lösenord"
         },
-        "description": "Brunata godkänner inte längre lösenordet för {email}. Ange det nuvarande lösenordet för att fortsätta."
+        "description": "Brunata Online godkänner inte längre lösenordet för {email}. Ange det nuvarande lösenordet för att fortsätta."
       },
       "reconfigure": {
         "data": {
@@ -23,7 +23,7 @@
       }
     },
     "error": {
-      "cannot_connect": "Det gick inte att nå Brunata eller få ett användbart svar. Försök igen senare.",
+      "cannot_connect": "Det gick inte att nå Brunata Online eller få ett användbart svar. Försök igen senare.",
       "invalid_auth": "Felaktiga inloggningsuppgifter",
       "unknown": "Oväntat fel"
     },
