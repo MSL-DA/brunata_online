@@ -136,14 +136,14 @@ class BrunataApiClient:
         payload = _payload(response)
         mappers = payload.get("mappers") if isinstance(payload, dict) else None
         if not isinstance(mappers, dict):
-            raise BrunataApiError("Brunata locale resource carried no mappers")
+            raise BrunataApiError("Brunata Online locale resource carried no mappers")
 
         meter_types = list(mappers.get("meterType") or [])
         measurement_units = list(mappers.get("measurementUnit") or [])
 
         if not meter_types or not measurement_units:
             raise BrunataApiError(
-                f"Brunata locale resource carried {len(meter_types)} meter "
+                f"Brunata Online locale resource carried {len(meter_types)} meter "
                 f"types and {len(measurement_units)} units, so meter types "
                 "and units cannot be resolved"
             )
@@ -155,7 +155,7 @@ class BrunataApiClient:
         # Logged in full: the tables are the same for every account and hold
         # no personal data.
         _LOGGER.debug(
-            "Loaded Brunata lookup tables (%s meter types, %s units). "
+            "Loaded Brunata Online lookup tables (%s meter types, %s units). "
             "meterType=%s measurementUnit=%s",
             len(self._meter_types),
             len(self._measurement_units),
@@ -179,7 +179,7 @@ class BrunataApiClient:
             return response
 
         _LOGGER.warning(
-            "Brunata refused a cached token (HTTP %s) — retrying once with a "
+            "Brunata Online refused a cached token (HTTP %s) — retrying once with a "
             "fresh login",
             response.status_code,
         )
@@ -187,12 +187,12 @@ class BrunataApiClient:
 
         if response.status_code == 401:
             raise BrunataAuthError(
-                "Brunata returned 401 even after a fresh login. Check "
+                "Brunata Online returned 401 even after a fresh login. Check "
                 "credentials and account access."
             )
         if response.status_code == 403:
             raise BrunataApiError(
-                "Brunata returned 403 even after a fresh login. The login "
+                "Brunata Online returned 403 even after a fresh login. The login "
                 "succeeded, so this is the server refusing the request, not a "
                 "wrong password.",
                 403,
