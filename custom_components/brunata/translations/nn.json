@@ -6,13 +6,13 @@
           "email": "E-post",
           "password": "Passord"
         },
-        "description": "Skriv inn påloggingsopplysningane dine for Brunata."
+        "description": "Skriv inn påloggingsopplysningane dine for Brunata Online."
       },
       "reauth_confirm": {
         "data": {
           "password": "Passord"
         },
-        "description": "Brunata godtek ikkje lenger passordet for {email}. Skriv inn det gjeldande passordet for å halde fram."
+        "description": "Brunata Online godtek ikkje lenger passordet for {email}. Skriv inn det gjeldande passordet for å halde fram."
       },
       "reconfigure": {
         "data": {
@@ -23,7 +23,7 @@
       }
     },
     "error": {
-      "cannot_connect": "Klarte ikkje å nå Brunata eller å få eit brukbart svar. Prøv igjen seinare.",
+      "cannot_connect": "Klarte ikkje å nå Brunata Online eller å få eit brukbart svar. Prøv igjen seinare.",
       "invalid_auth": "Ugyldig pålogging",
       "unknown": "Uventa feil"
     },
