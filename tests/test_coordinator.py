@@ -9,6 +9,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.brunata import BrunataDataUpdateCoordinator
@@ -172,3 +173,40 @@ async def test_a_shorter_pause_does_not_replace_a_longer_one(coordinator):
     until = coordinator.rate_limited_until
     coordinator.async_start_rate_limit_pause(60)
     assert coordinator.rate_limited_until == until
+
+
+async def test_a_manual_refresh_does_not_send_a_rejected_password_again(
+    coordinator, mock_brunata_client, mock_meter, freezer: FrozenDateTimeFactory
+):
+    """It still fails as an auth error, so the reauth dialog stays available."""
+    mock_brunata_client.async_get_meters = AsyncMock(
+        side_effect=BrunataAuthError("credentials rejected")
+    )
+    for _ in range(3):
+        with pytest.raises(ConfigEntryAuthFailed, match="credentials rejected"):
+            await coordinator._async_update_data()
+    assert mock_brunata_client.async_get_meters.await_count == 1
+
+    freezer.tick(timedelta(hours=1))
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": mock_meter})
+    assert await coordinator._async_update_data() == {"12345": mock_meter}
+    assert coordinator.is_login_paused is False
+
+
+async def test_an_outage_during_the_retry_does_not_count_as_a_rejection(
+    coordinator, mock_brunata_client, mock_meter, freezer: FrozenDateTimeFactory
+):
+    """Without an answer about the password, the next hourly poll tries again."""
+    coordinator.data = {"12345": mock_meter}
+    mock_brunata_client.async_get_meters = AsyncMock(
+        side_effect=BrunataAuthError("credentials rejected")
+    )
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+    freezer.tick(timedelta(hours=1))
+    mock_brunata_client.async_get_meters = AsyncMock(
+        side_effect=BrunataConnectionError("down")
+    )
+    await coordinator._async_update_data()
+    assert coordinator.async_should_poll(dt_util.utcnow()) is True
