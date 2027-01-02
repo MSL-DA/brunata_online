@@ -8,6 +8,11 @@ import re
 _EMAIL_RE = re.compile(r"""[^\s"'<>(),;:/?&=]+(?:@|%40)[^\s"'<>(),;:/?&=]+""", re.IGNORECASE)
 
 
+def redact_email(text: str) -> str:
+    """Replace every email address in a text."""
+    return _EMAIL_RE.sub("**REDACTED**", text)
+
+
 class BrunataError(Exception):
     """Base class for every error this package raises.
 
@@ -16,7 +21,7 @@ class BrunataError(Exception):
     """
 
     def __init__(self, message: str = "") -> None:
-        super().__init__(_EMAIL_RE.sub("**REDACTED**", message))
+        super().__init__(redact_email(message))
 
 
 class BrunataAuthError(BrunataError):
