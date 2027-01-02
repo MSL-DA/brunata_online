@@ -28,14 +28,16 @@ UNDEFINED_UNIT = "undefined"
 
 # Brunata sits behind bot protection, so requests look like the web app's.
 # Updated by hand; no test can tell when the version is outdated. If logins
-# start failing without explanation, check here first.
+# start failing without explanation, check here first. Chromium derives the
+# "Not A Brand" entry and the order of Sec-Ch-Ua from the major version
+# (components/embedder_support/user_agent_utils.cc), so they move with it.
 DEFAULT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36 Edg/151.0.0.0"
+        "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
     ),
     "Sec-Ch-Ua": (
-        '"Not/A)Brand";v="8", "Chromium";v="151", "Microsoft Edge";v="151"'
+        '"Microsoft Edge";v="159", "Not/A)Brand";v="8", "Chromium";v="159"'
     ),
     "Sec-Ch-Ua-Mobile": "?0",
     "Sec-Ch-Ua-Platform": '"Windows"',

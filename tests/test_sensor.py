@@ -1293,6 +1293,7 @@ def _june_allocator(mock_meter, hass, days):
     )
     coordinator = MagicMock()
     coordinator.is_rate_limited = False
+    coordinator.is_login_paused = False
     coordinator.data = {
         "12345": replace(meter, value=761.0, reading_date=date(2026, 5, 31))
     }
@@ -1443,11 +1444,12 @@ async def test_a_rate_limited_question_starts_the_pause(
     coordinator.async_start_rate_limit_pause.assert_called_once_with(7200)
 
 
+@pytest.mark.parametrize("pause", ["is_rate_limited", "is_login_paused"])
 async def test_no_question_is_asked_during_a_pause(
-    hass: HomeAssistant, mock_meter, caplog
+    hass: HomeAssistant, mock_meter, caplog, pause
 ):
     entity, coordinator, meter = _june_allocator(mock_meter, hass, [0.0, 0.0])
-    coordinator.is_rate_limited = True
+    setattr(coordinator, pause, True)
     coordinator.data = {
         "12345": replace(meter, value=0.0, reading_date=date(2026, 6, 1))
     }

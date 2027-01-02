@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 
+import itertools
 import logging
 import re
 import time
@@ -740,6 +741,23 @@ def test_the_browser_version_is_the_same_in_all_four_places():
     }
 
     assert len(versions) == 1, f"Edge version differs between the headers: {versions}"
+
+
+def test_the_client_hints_match_what_chromium_sends_for_the_version():
+    """Chromium derives the "Not A Brand" entry and the order from the major
+    version, in components/embedder_support/user_agent_utils.cc."""
+    version = int(re.search(r"Chrome/(\d+)", DEFAULT_HEADERS["User-Agent"]).group(1))
+    chars = " (:-./);=?_"
+    brands = (
+        f'"Not{chars[version % 11]}A{chars[(version + 1) % 11]}Brand"'
+        f';v="{("8", "99", "24")[version % 3]}"',
+        f'"Chromium";v="{version}"',
+        f'"Microsoft Edge";v="{version}"',
+    )
+    positions = list(itertools.permutations(range(3)))[version % 6]
+    expected = [brand for _, brand in sorted(zip(positions, brands, strict=True))]
+
+    assert DEFAULT_HEADERS["Sec-Ch-Ua"] == ", ".join(expected)
 
 
 async def test_the_lookup_tables_are_loaded_before_the_meters_are_parsed():

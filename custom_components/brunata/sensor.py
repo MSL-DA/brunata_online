@@ -741,6 +741,7 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
         if (
             self._reset_check_task is not None
             or self.coordinator.is_rate_limited
+            or self.coordinator.is_login_paused
             or not (self._fall_repeated or self._waited_long_enough(fall_day))
         ):
             return True

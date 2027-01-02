@@ -32,7 +32,6 @@ def mock_brunata_client():
         config_flow_client_class.async_create = AsyncMock(return_value=client)
 
         client.async_get_meters = AsyncMock(return_value={})
-        client.async_validate_credentials = AsyncMock(return_value=None)
         client.async_close = AsyncMock(return_value=None)
         # 1, not 0: Brunata answered with something. Tests that model an empty
         # answer set 0 explicitly.

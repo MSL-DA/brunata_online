@@ -82,6 +82,7 @@ async def async_get_config_entry_diagnostics(
             "consecutive_connection_failures": coordinator.consecutive_failures,
             "last_connection_error": coordinator.last_connection_error,
             "rate_limited_until": format_date(coordinator.rate_limited_until),
+            "login_retry_at": format_date(coordinator.login_retry_at),
             "meter_count": len(meters),
             # Entries before filtering. Zero means Brunata returned nothing.
             "raw_item_count": coordinator.last_parse.raw_item_count,

@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -47,67 +46,45 @@ PASSWORD_SELECTOR = selector.TextSelector(
 )
 
 
-@asynccontextmanager
-async def _async_client(
-    hass: HomeAssistant, data: dict[str, Any], purpose: str
-) -> AsyncIterator[BrunataApiClient]:
-    """Yield a client for `data`, closed afterwards, with errors the flow knows."""
+async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> frozenset[str]:
+    """Log in, fetch the meters and return the ids Brunata Online reports.
+
+    The meters are fetched because Brunata Online can accept the login and
+    still refuse them, which would start reauth again right after it succeeded.
+    Meters skipped for an unresolved unit count as reported.
+    """
     client = await BrunataApiClient.async_create(
         hass, data[CONF_EMAIL], data[CONF_PASSWORD]
     )
     try:
-        yield client
+        meters = await client.async_get_meters()
+        return frozenset(meters) | client.last_parse_report().unresolved_unit_meter_ids
     except BrunataAuthError as err:
         raise InvalidAuth from err
     except BrunataConnectionError as err:
         raise CannotConnect from err
     except BrunataApiError as err:
-        _LOGGER.error("Brunata Online rejected the %s: %s", purpose, err)
+        _LOGGER.error("Brunata Online rejected the login or meter lookup: %s", err)
         raise CannotConnect from err
     finally:
         await client.async_close()
 
 
-async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
-    """Validate the credentials by logging in."""
-    async with _async_client(hass, data, "login attempt") as client:
-        await client.async_validate_credentials()
+def _meter_ids_with_a_device(
+    hass: HomeAssistant, entries: Iterable[ConfigEntry]
+) -> set[str]:
+    """Return the meter ids these entries have a device for.
 
-    return {"title": ENTRY_TITLE}
-
-
-def _meter_ids_with_a_device(hass: HomeAssistant, entry: ConfigEntry) -> set[str]:
-    """Return the meter ids this entry has a device for.
-
-    Read from the device registry, which works while the entry is not loaded.
+    Read from the device registry, which works while an entry is not loaded.
     """
     registry = dr.async_get(hass)
     return {
         identifier.removeprefix(DEVICE_ID_PREFIX)
+        for entry in entries
         for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
         for domain, identifier in device.identifiers
         if domain == DOMAIN and identifier.startswith(DEVICE_ID_PREFIX)
     }
-
-
-async def _async_missing_meters(
-    hass: HomeAssistant, entry: ConfigEntry, data: dict[str, Any]
-) -> frozenset[str]:
-    """Log in with `data` and return this entry's meters the account lacks.
-
-    An empty result means the new account reports every meter the entry has a
-    device for. Meters skipped for an unresolved unit count as reported. The
-    login also validates the credentials, so it runs even with no devices.
-    """
-    known = _meter_ids_with_a_device(hass, entry)
-
-    async with _async_client(hass, data, "meter lookup") as client:
-        meters = await client.async_get_meters()
-        reported = set(meters) | set(
-            client.last_parse_report().unresolved_unit_meter_ids
-        )
-
-    return frozenset(known - reported)
 
 
 def _error_key(err: Exception, step: str) -> str:
@@ -142,11 +119,20 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if self._address_is_configured(user_input[CONF_EMAIL]):
                 return self.async_abort(reason="already_configured")
             try:
-                info = await validate_input(self.hass, user_input)
-                _LOGGER.debug("Config entry created")
-                return self.async_create_entry(title=info["title"], data=user_input)
+                reported = await validate_input(self.hass, user_input)
             except Exception as err:  # pylint: disable=broad-except
                 errors["base"] = _error_key(err, "user")
+            else:
+                # Another address for meters that are already set up would get
+                # no sensors. An account with at least one new meter is allowed.
+                if reported and reported <= _meter_ids_with_a_device(
+                    self.hass,
+                    self.hass.config_entries.async_entries(DOMAIN, include_ignore=False),
+                ):
+                    return self.async_abort(reason="meters_already_configured")
+
+                _LOGGER.debug("Config entry created")
+                return self.async_create_entry(title=ENTRY_TITLE, data=user_input)
 
         return self.async_show_form(
             step_id="user",
@@ -223,17 +209,16 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="account_already_configured")
 
             try:
-                # One login either way: the meter lookup also validates.
-                if moving:
-                    missing = await _async_missing_meters(
-                        self.hass, entry, credentials
-                    )
-                else:
-                    await validate_input(self.hass, credentials)
-                    missing = frozenset()
+                reported = await validate_input(self.hass, credentials)
             except Exception as err:  # pylint: disable=broad-except
                 errors["base"] = _error_key(err, "reconfigure")
             else:
+                # Only a new address can belong to another household.
+                missing = (
+                    _meter_ids_with_a_device(self.hass, [entry]) - reported
+                    if moving
+                    else set()
+                )
                 if missing:
                     _LOGGER.warning(
                         "Refusing to move entry %s to another address: the new "

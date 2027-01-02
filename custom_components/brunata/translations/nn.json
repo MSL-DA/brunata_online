@@ -6,11 +6,18 @@
           "email": "E-post",
           "password": "Passord"
         },
+        "data_description": {
+          "email": "Adressa du bruker for å logge på Brunata Online.",
+          "password": "Passordet du bruker for å logge på Brunata Online."
+        },
         "description": "Skriv inn påloggingsopplysningane dine for Brunata Online."
       },
       "reauth_confirm": {
         "data": {
           "password": "Passord"
+        },
+        "data_description": {
+          "password": "Det noverande passordet ditt for Brunata Online."
         },
         "description": "Brunata Online godtek ikkje lenger passordet for {email}. Skriv inn det gjeldande passordet for å halde fram."
       },
@@ -18,6 +25,10 @@
         "data": {
           "email": "E-post",
           "password": "Passord"
+        },
+        "data_description": {
+          "email": "Adressa du bruker for å logge på Brunata Online. Ei ny adresse må høyre til ein konto med dei same målarane.",
+          "password": "Passordet du bruker for å logge på Brunata Online."
         },
         "description": "Endre passord eller e-postadresse"
       }
@@ -29,6 +40,7 @@
     },
     "abort": {
       "already_configured": "Denne kontoen er allereie sett opp",
+      "meters_already_configured": "Alle målarane på denne kontoen er allereie konfigurerte i ein annan Brunata-integrasjon. Konfigurer den integrasjonen på nytt om du vil byte til ei ny e-postadresse.",
       "reauth_successful": "Påloggingsopplysningane er oppdaterte",
       "account_already_configured": "Den e-postadressa vert allereie brukt av ein annan Brunata-integrasjon. Ingenting vart endra.",
       "meter_mismatch": "Kontoen bak den e-postadressa rapporterer ikkje alle målarane som denne integrasjonen allereie har, så det er ein annan husstand. Ingenting vart endra.",

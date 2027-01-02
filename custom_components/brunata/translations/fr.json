@@ -6,11 +6,18 @@
           "email": "E-mail",
           "password": "Mot de passe"
         },
+        "data_description": {
+          "email": "L'adresse que vous utilisez pour vous connecter à Brunata Online.",
+          "password": "Le mot de passe que vous utilisez pour vous connecter à Brunata Online."
+        },
         "description": "Veuillez saisir vos identifiants Brunata Online."
       },
       "reauth_confirm": {
         "data": {
           "password": "Mot de passe"
+        },
+        "data_description": {
+          "password": "Votre mot de passe actuel pour Brunata Online."
         },
         "description": "Brunata Online n'accepte plus le mot de passe de {email}. Veuillez saisir le mot de passe actuel pour continuer."
       },
@@ -18,6 +25,10 @@
         "data": {
           "email": "E-mail",
           "password": "Mot de passe"
+        },
+        "data_description": {
+          "email": "L'adresse que vous utilisez pour vous connecter à Brunata Online. Une nouvelle adresse doit appartenir à un compte avec les mêmes compteurs.",
+          "password": "Le mot de passe que vous utilisez pour vous connecter à Brunata Online."
         },
         "description": "Modifier le mot de passe ou l'adresse e-mail"
       }
@@ -29,6 +40,7 @@
     },
     "abort": {
       "already_configured": "Ce compte est déjà configuré",
+      "meters_already_configured": "Tous les compteurs de ce compte sont déjà configurés dans une autre intégration Brunata. Pour passer à une nouvelle adresse e-mail, reconfigurez plutôt cette intégration.",
       "reauth_successful": "Les identifiants de connexion ont été mis à jour",
       "account_already_configured": "Cette adresse e-mail est déjà utilisée par une autre intégration Brunata. Aucune modification n'a été apportée.",
       "meter_mismatch": "Le compte associé à cette adresse e-mail ne signale pas tous les compteurs déjà présents dans cette intégration ; il s'agit donc d'un autre foyer. Aucune modification n'a été apportée.",

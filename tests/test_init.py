@@ -502,6 +502,49 @@ async def test_other_errors_do_not_hold_the_schedule(
     assert coordinator.async_should_poll(dt_util.utcnow()) is True
 
 
+# --- a rejected password ----------------------------------------------------
+
+
+async def test_a_rejected_password_is_not_sent_every_hour(
+    hass: HomeAssistant,
+    mock_brunata_client,
+    mock_meter,
+    device_for_meter,
+    freezer: FrozenDateTimeFactory,
+):
+    """One retry at the next poll, then once a day, and hourly after a success."""
+    freezer.move_to("2026-08-27 10:00:00+00:00")
+    entry, _ = await _setup_with_meter(
+        hass, mock_brunata_client, mock_meter, device_for_meter
+    )
+    minute, second = _jittered_poll_time(entry.entry_id)
+    freezer.move_to(f"2026-08-27 10:{minute}:{second}+00:00")
+    client = mock_brunata_client
+
+    async def _polled_hours(hours: int) -> list[int]:
+        polled = []
+        for hour in range(hours):
+            before = client.async_get_meters.await_count
+            async_fire_time_changed(hass, dt_util.utcnow())
+            await hass.async_block_till_done()
+            if client.async_get_meters.await_count > before:
+                polled.append(hour)
+            freezer.tick(timedelta(hours=1))
+        return polled
+
+    client.async_get_meters = AsyncMock(side_effect=BrunataAuthError("rejected"))
+    assert await _polled_hours(50) == [0, 1, 25, 49]
+    assert any(
+        flow["context"]["source"] == "reauth"
+        for flow in hass.config_entries.flow.async_progress()
+    )
+
+    # A mistaken rejection still heals without the user: next try is at hour 73.
+    client.async_get_meters = AsyncMock(return_value={"12345": mock_meter})
+    assert await _polled_hours(26) == [23, 24, 25]
+    assert entry.runtime_data.login_retry_at is None
+
+
 # --- the log level is not ours to set --------------------------------------
 
 
@@ -606,7 +649,6 @@ async def test_the_email_never_reaches_the_log(
     entry = _entry_from_1_6_6(hass, f"Brunata ({EMAIL})")
 
     mock_brunata_client.async_get_meters = AsyncMock(side_effect=error, return_value={})
-    mock_brunata_client.async_validate_credentials = AsyncMock(side_effect=error)
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
@@ -622,6 +664,7 @@ async def test_the_email_never_reaches_the_log(
             await entry.runtime_data.async_refresh()
         await hass.async_block_till_done()
 
+    mock_brunata_client.async_get_meters = AsyncMock(side_effect=error, return_value={})
     await hass.config_entries.flow.async_init(
         DOMAIN,
         context={"source": "user"},

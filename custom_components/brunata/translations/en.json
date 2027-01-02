@@ -6,11 +6,18 @@
           "email": "Email",
           "password": "Password"
         },
+        "data_description": {
+          "email": "The address you use to log in to Brunata Online.",
+          "password": "The password you use to log in to Brunata Online."
+        },
         "description": "Please enter your Brunata Online credentials."
       },
       "reauth_confirm": {
         "data": {
           "password": "Password"
+        },
+        "data_description": {
+          "password": "Your current password for Brunata Online."
         },
         "description": "Brunata Online no longer accepts the password for {email}. Enter the current password to continue."
       },
@@ -18,6 +25,10 @@
         "data": {
           "email": "Email",
           "password": "Password"
+        },
+        "data_description": {
+          "email": "The address you use to log in to Brunata Online. A new address must belong to an account with the same meters.",
+          "password": "The password you use to log in to Brunata Online."
         },
         "description": "Change password or email"
       }
@@ -29,6 +40,7 @@
     },
     "abort": {
       "already_configured": "This account is already configured",
+      "meters_already_configured": "All the meters on this account are already set up in another Brunata integration. To switch to a new email address, reconfigure that integration instead.",
       "reauth_successful": "Login credentials updated",
       "account_already_configured": "That email address is already used by another Brunata integration. Nothing was changed.",
       "meter_mismatch": "The account behind that email address does not report all the meters this integration already has, so it is a different household. Nothing was changed.",
