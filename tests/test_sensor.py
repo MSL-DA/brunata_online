@@ -1847,6 +1847,26 @@ async def test_sensor_placement_updates_even_when_the_reading_is_rejected(mock_m
     assert entity.extra_state_attributes["placement"] == "Kitchen"
 
 
+async def test_the_log_follows_a_relabelled_meter(mock_meter, caplog):
+    meter = replace(mock_meter, value=100.0, placement="Living room")
+    coordinator = MagicMock()
+    coordinator.data = {"12345": meter}
+    entity = _make_entity(coordinator, meter)
+    entity._apply_latest_reading()
+
+    fall = replace(
+        meter,
+        value=1.0,
+        reading_date=date(2024, 6, 15),
+        placement="Kitchen",
+        name_is_shared=True,
+    )
+    coordinator.data = {"12345": fall}
+    entity._apply_latest_reading()
+
+    assert "Water - Kitchen (12345) reported a decrease" in caplog.text
+
+
 async def test_device_name_follows_a_relabelled_meter(
     hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
 ):
@@ -2214,16 +2234,21 @@ async def test_a_restored_total_counts_only_changes_since_its_baselines():
     }
 
 
-async def test_an_allocator_in_another_unit_is_left_out_of_the_total():
+async def test_an_allocator_in_another_unit_is_left_out_of_the_total(mock_meter, caplog):
     readings = AllocatorReadings()
     readings.report("1", 100.0, "units")
     readings.report("2", 70.0, "Zenner units")
     entity = _make_total(readings)
+    entity.coordinator = MagicMock()
+    entity.coordinator.data = {
+        "2": replace(_allocator(mock_meter, "2", 70.0), placement="Kitchen")
+    }
 
     await _add_total(entity)
     readings.report("1", 101.0, "units")
     readings.report("2", 75.0, "Zenner units")
     assert entity.native_value == 1.0
+    assert caplog.text.count("Radiator - Kitchen reports in 'Zenner units'") == 1
 
 
 def test_unreadable_restored_total_data_is_ignored():
