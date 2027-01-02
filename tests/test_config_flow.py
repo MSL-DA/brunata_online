@@ -694,7 +694,7 @@ async def test_reconfigure_moves_the_address_when_the_meters_match(
 
 
 async def test_reconfigure_refuses_an_address_missing_a_known_meter(
-    hass: HomeAssistant, mock_brunata_client, mock_meter
+    hass: HomeAssistant, mock_brunata_client, mock_meter, caplog
 ):
     """A partial match is the one case where statistics can actually be lost."""
     entry = MockConfigEntry(
@@ -719,9 +719,33 @@ async def test_reconfigure_refuses_an_address_missing_a_known_meter(
 
     assert result2["type"] == data_entry_flow.FlowResultType.ABORT
     assert result2["reason"] == "meter_mismatch"
+    assert "does not report Water (67890), which" in caplog.text
     # Nothing was written on the way to the abort.
     assert entry.data["email"] == "old@example.com"
     assert entry.data["email"] == "old@example.com"
+
+
+async def test_log_names_come_from_the_devices(hass: HomeAssistant):
+    """Without an email address an older version may have stored."""
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    for meter_id, name in (
+        ("1", "Radiator - Kitchen"),
+        ("2", "Radiator - Kitchen"),
+        ("3", "Radiator - private.person@example.com"),
+    ):
+        registry.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, f"{DEVICE_ID_PREFIX}{meter_id}")},
+            name=name,
+        )
+
+    assert config_flow._log_names(hass, entry) == {
+        "1": "Radiator - Kitchen (1)",
+        "2": "Radiator - Kitchen (2)",
+        "3": "Radiator - **REDACTED**",
+    }
 
 
 async def test_reconfigure_counts_a_meter_with_an_unresolved_unit_as_present(
