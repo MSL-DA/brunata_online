@@ -1,5 +1,6 @@
 """Tests for BrunataAuth, the Keycloak login."""
 
+import asyncio
 import time
 
 import pytest
@@ -540,3 +541,46 @@ async def test_expiry_has_a_safety_margin():
 
     auth._store_tokens({"access_token": "A", "expires_in": 1})
     assert auth._token_is_usable is False
+
+
+@pytest.mark.parametrize("force", [False, True])
+async def test_simultaneous_callers_share_one_login(force):
+    """Parallel logins clear each other's cookies and send the password twice."""
+
+    class SlowHttpClient(FakeHttpClient):
+        async def request(self, method, url, **kwargs):
+            await asyncio.sleep(0)
+            return await super().request(method, url, **kwargs)
+
+    http = SlowHttpClient(
+        authorize=_authorize_with_form(),
+        form_post=_successful_form_post(),
+        token_posts=[_token_ok()],
+    )
+    auth = make_auth(
+        http,
+        access_token="refused" if force else None,
+        expires_at=time.time() + 60 if force else 0.0,
+    )
+
+    headers = await asyncio.gather(
+        *(auth.async_authorization(force=force) for _ in range(4))
+    )
+
+    assert set(headers) == {"Bearer new-access-token"}
+    assert http.request_methods() == ["GET other", "POST other", "POST token"]
+
+
+async def test_a_second_forced_login_is_not_skipped():
+    """Only a token obtained while waiting counts, not one from before."""
+    http = FakeHttpClient(
+        authorize=_authorize_with_form(),
+        form_post=_successful_form_post(),
+        token_posts=[_token_ok(), _token_ok()],
+    )
+    auth = make_auth(http)
+
+    await auth.async_ensure_token(force=True)
+    await auth.async_ensure_token(force=True)
+
+    assert len(http.requests) == 6

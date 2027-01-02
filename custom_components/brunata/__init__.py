@@ -21,6 +21,7 @@ from .api import (
     BrunataApiError,
     BrunataAuthError,
     BrunataConnectionError,
+    BrunataError,
     BrunataMeter,
     ParseReport,
 )
@@ -58,6 +59,11 @@ _RATE_LIMIT_MAX_BACKOFF = timedelta(hours=24)
 # Failures in a row before a warning, and how often it is repeated.
 _FAILURES_BEFORE_WARNING = 3
 _FAILURE_WARNING_INTERVAL = timedelta(hours=24)
+
+# An empty meter list right after one with meters is ignored until the next
+# hourly poll confirms it. Under an hour, so that poll is not ignored as well,
+# and long enough that two manual refreshes do not count as two polls.
+_EMPTY_LIST_CONFIRMED_AFTER = timedelta(minutes=30)
 
 # Wait after a rejected login before the same password is sent again. The first
 # retry is the next hourly poll, in case the rejection was a mistake; after
@@ -174,8 +180,8 @@ async def async_remove_config_entry_device(
 
     Allowed only when the meter is provably gone: the last update did not fail,
     the last meter list from Brunata was not empty, and this meter is neither
-    in it nor skipped for an unresolved unit. During a connection failure that
-    list is the one from before the failure. A wrong yes deletes the entity and its
+    in it nor skipped for an unresolved unit. During an outage that list is the
+    one from before the outage. A wrong yes deletes the entity and its
     statistics; a wrong no can be fixed by deleting the config entry.
 
     Agreeing also forgets the meter id, so the entity can be built again if
@@ -246,10 +252,12 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         self.last_parse = ParseReport(frozenset(), 0)
         self.consecutive_failures = 0
         self.last_success: datetime | None = None
-        # Connection failures keep last_update_success True, so diagnostics
-        # needs these to show an outage.
+        # An outage (no connection, or a 5xx) keeps last_update_success True, so
+        # diagnostics needs these to show it.
         self.last_connection_error: str | None = None
         self._last_failure_warning: datetime | None = None
+        # When Brunata first answered without any meters, after having had some.
+        self._empty_list_since: datetime | None = None
         # After a rejected login: when it may be tried again, and why it failed.
         self.login_retry_at: datetime | None = None
         self._login_error = ""
@@ -312,7 +320,7 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
             "Brunata Online rate-limited this integration; not polling again until %s", until
         )
 
-    def _log_connection_failure(self) -> None:
+    def _log_outage(self, error: str) -> None:
         """INFO for a single failure, WARNING once failures keep coming."""
         self.consecutive_failures += 1
         now = dt_util.utcnow()
@@ -320,16 +328,59 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
             self._last_failure_warning is not None
             and now - self._last_failure_warning < _FAILURE_WARNING_INTERVAL
         ):
-            _LOGGER.info("Cannot reach Brunata Online — keeping last known values")
+            _LOGGER.info("%s — keeping last known values", error)
             return
         self._last_failure_warning = now
         _LOGGER.warning(
-            "Cannot reach Brunata Online: %d polls in a row have failed, last successful "
-            "update %s. The sensors keep their last known values until Brunata Online "
-            "answers again",
+            "Brunata Online is unavailable: %d polls in a row have failed, last successful "
+            "update %s, last error: %s. The sensors keep their last known values until "
+            "Brunata Online answers again",
             self.consecutive_failures,
             self.last_success,
+            error,
         )
+
+    def _keep_values_in_outage(self, err: BrunataError) -> dict[str, BrunataMeter]:
+        """Return the previous values, so the statistics get no gap.
+
+        Raises UpdateFailed if there are none, or if the previous update failed
+        for another reason: returning normally would make Home Assistant log
+        that the connection has recovered.
+        """
+        self.last_connection_error = str(err)
+        if self.data is None:
+            raise UpdateFailed(str(err)) from err
+        self._log_outage(str(err))
+        if not self.last_update_success:
+            raise UpdateFailed(str(err)) from err
+        return self.data
+
+    def _is_unconfirmed_empty_list(self, report: ParseReport) -> bool:
+        """Return True if an empty meter list should be ignored for now.
+
+        Brunata listing no meters at all is more likely a fault than every
+        meter being gone, but a second poll with the same answer is believed.
+        """
+        had_meters = bool(self.data or self.last_parse.unresolved_unit_meter_ids)
+        if report.raw_item_count or not had_meters:
+            self._empty_list_since = None
+            return False
+
+        now = dt_util.utcnow()
+        if self._empty_list_since is None:
+            self._empty_list_since = now
+            _LOGGER.info(
+                "Brunata Online listed no meters — keeping last known values until the next poll"
+            )
+        if now - self._empty_list_since < _EMPTY_LIST_CONFIRMED_AFTER:
+            return True
+
+        self._empty_list_since = None
+        _LOGGER.warning(
+            "Brunata Online still lists no meters. The sensors are unavailable until it "
+            "lists them again"
+        )
+        return False
 
     @callback
     def async_should_poll(self, now: datetime) -> bool:
@@ -375,19 +426,22 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
             self._start_login_pause(str(err))
             raise ConfigEntryAuthFailed(str(err)) from err
         except BrunataConnectionError as err:
-            # Keep the previous values so the statistics get no gap.
-            self.last_connection_error = str(err)
-            if self.data is not None:
-                self._log_connection_failure()
-                return self.data
-            raise UpdateFailed(str(err)) from err
+            return self._keep_values_in_outage(err)
         except BrunataApiError as err:
+            if err.status is not None and err.status >= 500:
+                return self._keep_values_in_outage(err)
             if err.status == 429:
                 self.async_start_rate_limit_pause(err.retry_after)
             raise UpdateFailed(str(err)) from err
 
+        # Brunata answered, so the login was accepted.
+        self.login_retry_at = None
+        report = self.client.last_parse_report()
+        if self._is_unconfirmed_empty_list(report):
+            return self.data
+
         # Only on success, so last_parse always describes the same poll as data.
-        self.last_parse = self.client.last_parse_report()
+        self.last_parse = report
         if self._last_failure_warning is not None:
             _LOGGER.info(
                 "Brunata Online answers again after %d failed polls", self.consecutive_failures
@@ -396,5 +450,4 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         self._last_failure_warning = None
         self.last_success = dt_util.utcnow()
         self.last_connection_error = None
-        self.login_retry_at = None
         return meters
