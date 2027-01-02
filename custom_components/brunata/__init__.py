@@ -24,6 +24,7 @@ from .api import (
     BrunataError,
     BrunataMeter,
     ParseReport,
+    redact_email,
 )
 from .const import (
     ALLOCATOR_TOTAL_DEVICE_SUFFIX,
@@ -171,6 +172,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: BrunataConfigEntry) -> 
     return unload_ok
 
 
+def _device_log_name(device: dr.DeviceEntry) -> str:
+    """Return a device's name and id for the log.
+
+    An older version may have stored a name with an email address in it.
+    """
+    return redact_email(f"{device.name} ({device.id})")
+
+
 async def async_remove_config_entry_device(
     hass: HomeAssistant,
     entry: BrunataConfigEntry,
@@ -194,7 +203,7 @@ async def async_remove_config_entry_device(
         _LOGGER.debug(
             "Refusing to remove device %s: the config entry is not loaded, so "
             "there is no meter list to check it against",
-            device.id,
+            _device_log_name(device),
         )
         return False
 
@@ -202,7 +211,7 @@ async def async_remove_config_entry_device(
         _LOGGER.debug(
             "Refusing to remove device %s: the last update failed, so the "
             "meter list cannot be trusted to be complete",
-            device.id,
+            _device_log_name(device),
         )
         return False
 
@@ -210,7 +219,7 @@ async def async_remove_config_entry_device(
         _LOGGER.debug(
             "Refusing to remove device %s: the last poll returned no meters at "
             "all, which says nothing about this one",
-            device.id,
+            _device_log_name(device),
         )
         return False
 
