@@ -76,10 +76,8 @@ def _entry_jitter_seconds(entry_id: str) -> int:
 
 def _jittered_poll_time(entry_id: str) -> tuple[int, int]:
     """Return the (minute, second) this entry polls at."""
-    total_second = _POLL_WINDOW_BASE_SECOND + _entry_jitter_seconds(entry_id)
-    minute = _POLL_WINDOW_BASE_MINUTE + total_second // 60
-    second = total_second % 60
-    return minute, second
+    second = _POLL_WINDOW_BASE_SECOND + _entry_jitter_seconds(entry_id)
+    return _POLL_WINDOW_BASE_MINUTE, second
 
 
 @callback

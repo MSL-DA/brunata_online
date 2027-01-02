@@ -19,6 +19,11 @@ from pytest_homeassistant.common import MockConfigEntry, mock_restore_cache
 
 from homeassistant.util import dt as dt_util
 
+from custom_components.brunata.allocator_total import (
+    AllocatorReadings,
+    AllocatorTotalData,
+    BrunataAllocatorTotalSensor,
+)
 from custom_components.brunata.api import (
     BASE_URL,
     BrunataApiError,
@@ -30,9 +35,6 @@ from custom_components.brunata import async_remove_config_entry_device
 from custom_components.brunata.const import ALLOCATOR_TOTAL_DEVICE_SUFFIX, DOMAIN
 from custom_components.brunata.sensor import (
     ANNUAL_RESET_METER_TYPES,
-    AllocatorReadings,
-    AllocatorTotalData,
-    BrunataAllocatorTotalSensor,
     BrunataRestoredData,
     BrunataSensor,
     _consumption_shows_reset,

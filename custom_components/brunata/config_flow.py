@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from typing import Any
 
 import voluptuous as vol
@@ -46,22 +47,31 @@ PASSWORD_SELECTOR = selector.TextSelector(
 )
 
 
-async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
-    """Validate the credentials by logging in."""
+@asynccontextmanager
+async def _async_client(
+    hass: HomeAssistant, data: dict[str, Any], purpose: str
+) -> AsyncIterator[BrunataApiClient]:
+    """Yield a client for `data`, closed afterwards, with errors the flow knows."""
     client = await BrunataApiClient.async_create(
         hass, data[CONF_EMAIL], data[CONF_PASSWORD]
     )
     try:
-        await client.async_validate_credentials()
+        yield client
     except BrunataAuthError as err:
         raise InvalidAuth from err
     except BrunataConnectionError as err:
         raise CannotConnect from err
     except BrunataApiError as err:
-        _LOGGER.error("Brunata Online rejected the login attempt: %s", err)
+        _LOGGER.error("Brunata Online rejected the %s: %s", purpose, err)
         raise CannotConnect from err
     finally:
         await client.async_close()
+
+
+async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
+    """Validate the credentials by logging in."""
+    async with _async_client(hass, data, "login attempt") as client:
+        await client.async_validate_credentials()
 
     return {"title": ENTRY_TITLE}
 
@@ -91,25 +101,23 @@ async def _async_missing_meters(
     """
     known = _meter_ids_with_a_device(hass, entry)
 
-    client = await BrunataApiClient.async_create(
-        hass, data[CONF_EMAIL], data[CONF_PASSWORD]
-    )
-    try:
+    async with _async_client(hass, data, "meter lookup") as client:
         meters = await client.async_get_meters()
         reported = set(meters) | set(
             client.last_parse_report().unresolved_unit_meter_ids
         )
-    except BrunataAuthError as err:
-        raise InvalidAuth from err
-    except BrunataConnectionError as err:
-        raise CannotConnect from err
-    except BrunataApiError as err:
-        _LOGGER.error("Brunata Online rejected the meter lookup: %s", err)
-        raise CannotConnect from err
-    finally:
-        await client.async_close()
 
     return frozenset(known - reported)
+
+
+def _error_key(err: Exception, step: str) -> str:
+    """Return the form error for a failed step. Call while handling `err`."""
+    if isinstance(err, CannotConnect):
+        return "cannot_connect"
+    if isinstance(err, InvalidAuth):
+        return "invalid_auth"
+    _LOGGER.exception("Unhandled error in the %s step; showing 'unknown'", step)
+    return "unknown"
 
 
 class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -137,13 +145,8 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 info = await validate_input(self.hass, user_input)
                 _LOGGER.debug("Config entry created")
                 return self.async_create_entry(title=info["title"], data=user_input)
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except Exception:  # pylint: disable=broad-except
-                _LOGGER.exception("Unhandled error in the user step; showing 'unknown'")
-                errors["base"] = "unknown"
+            except Exception as err:  # pylint: disable=broad-except
+                errors["base"] = _error_key(err, "user")
 
         return self.async_show_form(
             step_id="user",
@@ -183,13 +186,8 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     reauth_entry,
                     data_updates=credentials,
                 )
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except Exception:  # pylint: disable=broad-except
-                _LOGGER.exception("Unhandled error in the reauth step; showing 'unknown'")
-                errors["base"] = "unknown"
+            except Exception as err:  # pylint: disable=broad-except
+                errors["base"] = _error_key(err, "reauth")
 
         return self.async_show_form(
             step_id="reauth_confirm",
@@ -233,13 +231,8 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 else:
                     await validate_input(self.hass, credentials)
                     missing = frozenset()
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except Exception:  # pylint: disable=broad-except
-                _LOGGER.exception("Unhandled error in the reconfigure step; showing 'unknown'")
-                errors["base"] = "unknown"
+            except Exception as err:  # pylint: disable=broad-except
+                errors["base"] = _error_key(err, "reconfigure")
             else:
                 if missing:
                     _LOGGER.warning(
