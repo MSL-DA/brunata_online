@@ -187,15 +187,25 @@ async def test_a_meter_that_is_merely_gone_is_not_forgotten(
 
 
 async def test_nothing_is_removable_when_brunata_reported_no_meters_at_all(
-    hass: HomeAssistant, mock_brunata_client, mock_meter, device_for_meter
+    hass: HomeAssistant,
+    mock_brunata_client,
+    mock_meter,
+    device_for_meter,
+    freezer: FrozenDateTimeFactory,
 ):
-    """A payload with zero entries is a *successful* update with empty data."""
+    """A payload with zero entries is a *successful* update, and with empty data
+    once a second poll has confirmed it."""
     entry, device = await _setup_with_meter(
         hass, mock_brunata_client, mock_meter, device_for_meter
     )
 
     mock_brunata_client.async_get_meters = AsyncMock(return_value={})
     mock_brunata_client.last_parse_report.return_value = ParseReport(frozenset(), 0)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert await async_remove_config_entry_device(hass, entry, device) is False
+
+    freezer.tick(timedelta(hours=1))
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
 
@@ -240,7 +250,7 @@ async def test_a_failed_update_leaves_the_previous_parse_report_alone(
     before = coordinator.last_parse
 
     mock_brunata_client.async_get_meters = AsyncMock(
-        side_effect=BrunataApiError("Brunata Online server error (503)", 503)
+        side_effect=BrunataApiError("Brunata Online endpoint not found (404)", 404)
     )
     mock_brunata_client.last_parse_report.return_value = ParseReport(frozenset(), 0)
     await coordinator.async_refresh()
