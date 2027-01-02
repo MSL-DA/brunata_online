@@ -515,7 +515,7 @@ async def test_heat_meter_in_an_energy_unit_is_an_energy_sensor(
 
     assert entity.native_unit_of_measurement == expected_unit
     assert entity.device_class == SensorDeviceClass.ENERGY
-    assert entity.state_class == SensorStateClass.TOTAL_INCREASING
+    assert entity.state_class == SensorStateClass.TOTAL
     assert entity.suggested_display_precision == 2
     assert entity._resets_annually is False
 
@@ -612,8 +612,7 @@ async def test_an_unidentified_meter_type_does_not_reset_annually(mock_meter):
 
 async def test_sensor_isolated_decrease_rejected_as_glitch(mock_meter):
     """A one-off decrease is an API glitch: the next reading is back where it
-    belongs. Accepting it under TOTAL_INCREASING would record a false spike on
-    the way back up."""
+    belongs. Accepting it would show a false fall and then a false spike."""
     mock_meter = replace(mock_meter, meter_type="Water", meter_type_code=2, unit="m3")
 
     coordinator = MagicMock()
@@ -764,14 +763,14 @@ async def test_an_accepted_reading_without_identifiers_keeps_the_baseline(mock_m
 
 
 async def test_sensor_unexplained_decrease_is_rejected(mock_meter):
-    """Neither a replacement nor an annual reset. Adopting it under
-    TOTAL_INCREASING would record a false consumption spike on the way back
-    up, so the cached value stands and a warning is logged instead."""
+    """Neither a replacement nor an annual reset, and only one reading. The
+    cached value stands and a warning is logged."""
     mock_meter = replace(mock_meter, meter_type="Water", meter_type_code=2, unit="m3")
 
     coordinator = MagicMock()
     coordinator.data = {"12345": mock_meter}
     entity = _make_entity(coordinator, mock_meter)
+    entity._apply_latest_reading()
 
     coordinator.data = {
         "12345": replace(mock_meter, value=312.5, reading_date=date(2025, 6, 1))
@@ -1125,15 +1124,15 @@ def test_an_unmapped_unit_counts_up_only_if_it_carries_the_marker(
     ("raw_unit", "expected"),
     [
         # Recognised consumption units, spelled as Brunata's table spells them.
-        ("m3", SensorStateClass.TOTAL_INCREASING),
-        ("m³", SensorStateClass.TOTAL_INCREASING),
-        ("liter", SensorStateClass.TOTAL_INCREASING),
-        ("kWh", SensorStateClass.TOTAL_INCREASING),
-        ("GJ", SensorStateClass.TOTAL_INCREASING),
+        ("m3", SensorStateClass.TOTAL),
+        ("m³", SensorStateClass.TOTAL),
+        ("liter", SensorStateClass.TOTAL),
+        ("kWh", SensorStateClass.TOTAL),
+        ("GJ", SensorStateClass.TOTAL),
         # Allocator units, including the vendor-specific spellings.
-        ("units", SensorStateClass.TOTAL_INCREASING),
-        ("Doprimo units", SensorStateClass.TOTAL_INCREASING),
-        ("Zenner units", SensorStateClass.TOTAL_INCREASING),
+        ("units", SensorStateClass.TOTAL),
+        ("Doprimo units", SensorStateClass.TOTAL),
+        ("Zenner units", SensorStateClass.TOTAL),
         # Real table entries a supported meter could plausibly carry that Home
         # Assistant has no constant for: a volume, an energy and a flow rate.
         ("Dal", SensorStateClass.MEASUREMENT),
@@ -1157,7 +1156,7 @@ async def test_state_class_follows_whether_the_unit_accumulates(
 )
 async def test_every_meter_keeps_a_state_class(mock_meter, raw_unit):
     """Both classes are recorded in Long Term Statistics — MEASUREMENT stores
-    min/max/mean where TOTAL_INCREASING stores a sum. Dropping the state class
+    min/max/mean where TOTAL stores a sum. Dropping the state class
     instead would be the one outcome that costs a meter its history."""
     entity = _make_entity(MagicMock(), replace(mock_meter, unit=raw_unit))
 
@@ -1214,6 +1213,7 @@ async def test_rejected_decrease_is_logged_once_per_run(mock_meter, caplog):
     coordinator = MagicMock()
     coordinator.data = {"12345": meter}
     entity = _make_entity(coordinator, meter)
+    entity._apply_latest_reading()
 
     coordinator.data = {
         "12345": replace(meter, value=312.5, reading_date=date(2026, 6, 1))
@@ -2098,7 +2098,7 @@ async def test_the_allocator_total_starts_at_zero_and_counts_only_allocators(
     state = hass.states.get(total_id)
     assert float(state.state) == 0.0
     assert state.attributes["unit_of_measurement"] == "units"
-    assert state.attributes["state_class"] == SensorStateClass.TOTAL_INCREASING
+    assert state.attributes["state_class"] == SensorStateClass.TOTAL
     assert state.attributes["friendly_name"] == (
         "Heat cost allocators Total consumption"
     )
