@@ -11,6 +11,7 @@ Four when the refresh token is rejected and the full login follows.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import html
@@ -147,6 +148,8 @@ class BrunataAuth:
         self._token_type: str = "Bearer"
         self._refresh_token: str | None = None
         self._expires_at: float = 0.0
+        # One login at a time. They share cookies and tokens.
+        self._login_lock = asyncio.Lock()
 
     async def async_authorization(self, *, force: bool = False) -> str:
         """Ensure a usable token and return the Authorization header value."""
@@ -197,18 +200,24 @@ class BrunataAuth:
 
     async def async_ensure_token(self, *, force: bool = False) -> None:
         """Ensure a usable access token, doing as little work as possible."""
-        if not force:
-            if self._token_is_usable:
+        token_before = self._access_token
+        async with self._login_lock:
+            # A token obtained while waiting for the lock is new enough, also
+            # for a forced login.
+            if self._token_is_usable and (
+                not force or self._access_token != token_before
+            ):
                 return
-            if await self._async_try_refresh():
-                return
-        else:
-            # Clear the cookies too, or Keycloak issues a new token from the
-            # session that was just refused.
-            self._clear_tokens()
-            self._client.cookies.clear()
 
-        await self._async_browser_login()
+            if force:
+                # Clear the cookies too, or Keycloak issues a new token from the
+                # session that was just refused.
+                self._clear_tokens()
+                self._client.cookies.clear()
+            elif await self._async_try_refresh():
+                return
+
+            await self._async_browser_login()
 
     async def _async_try_refresh(self) -> bool:
         """Redeem the refresh token. Returns False to fall back to a full login.
