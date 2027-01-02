@@ -76,8 +76,8 @@ async def async_get_config_entry_diagnostics(
                 else None
             ),
             "last_exception_status": _api_status(coordinator.last_exception),
-            # A connection failure keeps the old values and leaves
-            # last_update_success True, so an outage only shows here.
+            # An outage (no connection, or a 5xx) keeps the old values and
+            # leaves last_update_success True, so it only shows here.
             "last_success": format_date(coordinator.last_success),
             "consecutive_connection_failures": coordinator.consecutive_failures,
             "last_connection_error": coordinator.last_connection_error,
