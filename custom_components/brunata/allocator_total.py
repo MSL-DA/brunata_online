@@ -165,6 +165,11 @@ class BrunataAllocatorTotalSensor(
         self._fold_readings()
         self.async_write_ha_state()
 
+    def _log_name(self, meter_id: str) -> str:
+        """Return the meter's name for the log, or its id if it is gone."""
+        meter = (self.coordinator.data or {}).get(meter_id)
+        return meter.log_name if meter is not None else meter_id
+
     @callback
     def _fold_readings(self) -> None:
         """Add every allocator's change since it was last counted."""
@@ -175,9 +180,9 @@ class BrunataAllocatorTotalSensor(
                 if meter_id not in self._other_units_logged:
                     self._other_units_logged.add(meter_id)
                     _LOGGER.warning(
-                        "Heat cost allocator %s reports in %r, not %r like the "
-                        "others; it is left out of the total",
-                        meter_id,
+                        "%s reports in %r, not %r like the other heat cost "
+                        "allocators; it is left out of the total",
+                        self._log_name(meter_id),
                         unit,
                         self._unit,
                     )
