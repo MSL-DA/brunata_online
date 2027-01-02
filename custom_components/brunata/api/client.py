@@ -72,10 +72,6 @@ class BrunataApiClient:
         """Close the HTTP client. Called on unload, or every reload leaks one."""
         await self._client.aclose()
 
-    async def async_validate_credentials(self) -> None:
-        """Log in once to check the credentials."""
-        await self._auth.async_ensure_token(force=True)
-
     async def async_get_meters(self) -> dict[str, BrunataMeter]:
         """Return every mounted meter, keyed by meter ID."""
         await self._async_ensure_lookup_tables()
