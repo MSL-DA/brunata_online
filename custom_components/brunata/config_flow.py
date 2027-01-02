@@ -20,6 +20,9 @@ from .api import (
     BrunataApiError,
     BrunataAuthError,
     BrunataConnectionError,
+    log_label,
+    redact_email,
+    shared_names,
 )
 from .const import DEVICE_ID_PREFIX, DOMAIN, ENTRY_TITLE
 
@@ -84,6 +87,27 @@ def _meter_ids_with_a_device(
         for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
         for domain, identifier in device.identifiers
         if domain == DOMAIN and identifier.startswith(DEVICE_ID_PREFIX)
+    }
+
+
+def _log_names(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, str]:
+    """Return the names for the log of the meters this entry has a device for.
+
+    An older version may have stored a name with an email address in it.
+    """
+    names = {
+        identifier.removeprefix(DEVICE_ID_PREFIX): device.name or ""
+        for device in dr.async_entries_for_config_entry(
+            dr.async_get(hass), entry.entry_id
+        )
+        for domain, identifier in device.identifiers
+        if domain == DOMAIN and identifier.startswith(DEVICE_ID_PREFIX)
+    }
+    shared = shared_names(names)
+    return {
+        meter_id: redact_email(log_label(name, meter_id, shared=name in shared))
+        or meter_id
+        for meter_id, name in names.items()
     }
 
 
@@ -220,12 +244,13 @@ class BrunataConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     else set()
                 )
                 if missing:
+                    names = _log_names(self.hass, entry)
                     _LOGGER.warning(
                         "Refusing to move entry %s to another address: the new "
-                        "account does not report meter(s) %s, which would be "
+                        "account does not report %s, which would be "
                         "left without data",
                         entry.entry_id,
-                        ", ".join(sorted(missing)),
+                        ", ".join(sorted(names[meter_id] for meter_id in missing)),
                     )
                     return self.async_abort(reason="meter_mismatch")
 
