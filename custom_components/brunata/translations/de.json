@@ -6,11 +6,18 @@
           "email": "E-Mail",
           "password": "Passwort"
         },
+        "data_description": {
+          "email": "Die Adresse, mit der du dich bei Brunata Online anmeldest.",
+          "password": "Das Passwort, mit dem du dich bei Brunata Online anmeldest."
+        },
         "description": "Bitte gib deine Zugangsdaten für Brunata Online ein."
       },
       "reauth_confirm": {
         "data": {
           "password": "Passwort"
+        },
+        "data_description": {
+          "password": "Dein aktuelles Passwort für Brunata Online."
         },
         "description": "Brunata Online akzeptiert das Passwort für {email} nicht mehr. Bitte gib das aktuelle Passwort ein, um fortzufahren."
       },
@@ -18,6 +25,10 @@
         "data": {
           "email": "E-Mail",
           "password": "Passwort"
+        },
+        "data_description": {
+          "email": "Die Adresse, mit der du dich bei Brunata Online anmeldest. Eine neue Adresse muss zu einem Konto mit denselben Zählern gehören.",
+          "password": "Das Passwort, mit dem du dich bei Brunata Online anmeldest."
         },
         "description": "Passwort oder E-Mail ändern"
       }
@@ -29,6 +40,7 @@
     },
     "abort": {
       "already_configured": "Dieses Konto ist bereits konfiguriert",
+      "meters_already_configured": "Alle Zähler dieses Kontos sind bereits in einer anderen Brunata-Integration eingerichtet. Um zu einer neuen E-Mail-Adresse zu wechseln, konfiguriere stattdessen jene Integration neu.",
       "reauth_successful": "Die Anmeldedaten wurden aktualisiert",
       "account_already_configured": "Diese E-Mail-Adresse wird bereits von einer anderen Brunata-Integration verwendet. Es wurden keine Änderungen vorgenommen.",
       "meter_mismatch": "Das Konto, das mit dieser E-Mail-Adresse verknüpft ist, meldet nicht alle Zähler, die diese Integration bereits erfasst hat – es handelt sich demnach um einen anderen Haushalt. Es wurden keine Änderungen vorgenommen.",
