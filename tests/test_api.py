@@ -607,6 +607,7 @@ def test_without_lookup_tables_no_meter_is_created():
 def test_a_skipped_meter_type_is_logged_once_per_run(caplog):
     """A skipped meter must not fill the log with the same line every hour."""
     item = _meter_item("logged-once-type")
+    item["placement"] = "Hallway"
     item["meterType"] = 13
 
     with caplog.at_level(logging.WARNING, logger="custom_components.brunata.api.parse"):
@@ -614,7 +615,8 @@ def test_a_skipped_meter_type_is_logged_once_per_run(caplog):
         _parse([item])
         _parse([item])
 
-    lines = [r for r in caplog.records if "logged-once-type" in r.getMessage()]
+    start = "Leakage detector - Hallway has"
+    lines = [r for r in caplog.records if r.getMessage().startswith(start)]
     assert len(lines) == 1
     assert lines[0].levelno == logging.WARNING
 
@@ -622,6 +624,7 @@ def test_a_skipped_meter_type_is_logged_once_per_run(caplog):
 def test_a_skipped_unit_is_logged_once_per_run(caplog):
     """The same rule for the other skip. See the test above."""
     item = _meter_item("logged-once-unit")
+    item["placement"] = "Basement"
     item["unit"] = 99
 
     with caplog.at_level(logging.WARNING, logger="custom_components.brunata.api.parse"):
@@ -629,7 +632,7 @@ def test_a_skipped_unit_is_logged_once_per_run(caplog):
         _parse([item])
         _parse([item])
 
-    lines = [r for r in caplog.records if "logged-once-unit" in r.getMessage()]
+    lines = [r for r in caplog.records if r.getMessage().startswith("Water - Basement reports")]
     assert len(lines) == 1
 
 
@@ -825,6 +828,69 @@ def test_placement_is_read_from_the_payload():
     """The label the customer set in Brunata's own UI. It becomes the device
     name, so "Cold water" beats "Water (7822808)"."""
     assert _parse([_meter_item("abc")])["abc"].placement == "Cold water"
+
+
+def test_an_email_address_in_the_placement_is_removed(caplog):
+    """The placement is free text, and Home Assistant logs device names too."""
+    item = _meter_item("abc")
+    item["placement"] = "Kitchen private.person@example.com"
+
+    with caplog.at_level(logging.DEBUG):
+        meter = _parse([item])["abc"]
+
+    assert meter.placement == "Kitchen **REDACTED**"
+    assert "Item 0: Water - Kitchen **REDACTED** meterType=2" in caplog.text
+    assert "private.person" not in caplog.text
+
+
+def _item_lines(caplog, payload):
+    """The log line of every item in a payload."""
+    with caplog.at_level(logging.DEBUG, logger="custom_components.brunata.api.parse"):
+        caplog.clear()
+        _parse(payload)
+    return [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("Item ")
+    ]
+
+
+def test_an_item_is_logged_with_the_name_of_the_meter(caplog):
+    (line,) = _item_lines(caplog, [_meter_item("4711")])
+    assert line.startswith("Item 0: Water - Cold water meterType=2 unit='8' ")
+    assert "4711" not in line
+
+
+def test_an_item_without_a_placement_is_logged_with_type_and_id(caplog):
+    item = _meter_item("4711")
+    item["placement"] = None
+    (line,) = _item_lines(caplog, [item])
+    assert line.startswith("Item 0: Water (4711) meterType=2 ")
+
+
+def test_meters_with_the_same_name_are_logged_with_their_id(caplog):
+    """Also when one of them is skipped: a dismounted meter often has the same
+    placement as the one that replaced it."""
+    other = _meter_item("4713")
+    other["placement"] = "Hot water"
+    lines = _item_lines(
+        caplog,
+        [
+            _meter_item("4711", dismounted="2026-10-21T00:00:00+02:00"),
+            _meter_item("4712"),
+            other,
+        ],
+    )
+    assert lines[0] == (
+        "Item 0 (Water - Cold water (4711)) skipped: dismounted on 2026-10-21"
+    )
+    assert lines[1].startswith("Item 1: Water - Cold water (4712) meterType=2 ")
+    assert lines[2].startswith("Item 2: Water - Hot water meterType=2 ")
+
+
+def test_a_placement_cannot_break_the_log_line(caplog):
+    item = _meter_item("4711")
+    item["placement"] = "Cold\n water "
+    (line,) = _item_lines(caplog, [item])
+    assert line.startswith("Item 0: Water - Cold water meterType=2 ")
 
 
 @pytest.mark.parametrize("placement", [None, "", 42])
