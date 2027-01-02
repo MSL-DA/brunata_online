@@ -1,7 +1,10 @@
 """Test Brunata config flow."""
 
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 import voluptuous as vol
 
@@ -10,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, selector
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.brunata import config_flow
 from custom_components.brunata.api import (
     BrunataApiError,
     BrunataAuthError,
@@ -46,14 +50,17 @@ def _schema_default(schema, key: str):
 # --- validate_input itself (stubbed in the rest of the file) ---------------
 
 
-async def test_validate_input_returns_the_entry_title(
-    hass: HomeAssistant, mock_brunata_client
+async def test_validate_input_returns_the_meters_brunata_reports(
+    hass: HomeAssistant, mock_brunata_client, mock_meter
 ):
-    """Home Assistant logs the title, so it must not hold the address."""
-    result = await validate_input(hass, CREDENTIALS)
+    """Including a meter skipped for an unresolved unit."""
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": mock_meter})
+    mock_brunata_client.last_parse_report.return_value = ParseReport(
+        frozenset({"67890"}), 2
+    )
 
-    assert result == {"title": "Brunata"}
-    mock_brunata_client.async_validate_credentials.assert_awaited_once()
+    assert await validate_input(hass, CREDENTIALS) == {"12345", "67890"}
+    mock_brunata_client.async_get_meters.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -70,7 +77,7 @@ async def test_validate_input_maps_api_errors_to_flow_errors(
     """A network problem reported as a bad password sends people off changing
     credentials that were fine. The three API error types are the whole reason
     this mapping exists, and none of them reached it before."""
-    mock_brunata_client.async_validate_credentials = AsyncMock(side_effect=api_error)
+    mock_brunata_client.async_get_meters = AsyncMock(side_effect=api_error)
 
     with pytest.raises(flow_error):
         await validate_input(hass, CREDENTIALS)
@@ -85,7 +92,7 @@ async def test_validate_input_always_closes_the_client(
     """The client owns an httpx session. Without the close, every login
     attempt — successful or not — leaks one for the life of the process, and a
     user retyping a password leaks one per attempt."""
-    mock_brunata_client.async_validate_credentials = AsyncMock(side_effect=side_effect)
+    mock_brunata_client.async_get_meters = AsyncMock(side_effect=side_effect, return_value={})
 
     try:
         await validate_input(hass, CREDENTIALS)
@@ -120,7 +127,7 @@ async def test_accepted_credentials_are_stored_on_a_new_entry(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
 
-    with patch(_VALIDATE_INPUT, return_value={"title": ENTRY_TITLE}):
+    with patch(_VALIDATE_INPUT, return_value=frozenset()):
         result = await hass.config_entries.flow.async_configure(
             form["flow_id"], dict(CREDENTIALS)
         )
@@ -159,6 +166,53 @@ async def test_a_rejected_login_leaves_the_form_open_with_a_reason(
     assert result["errors"] == {"base": shown}
 
 
+# --- The same meters under another address ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reported", "unresolved", "created"),
+    [
+        ({"12345"}, set(), False),
+        ({"12345", "67890"}, set(), False),
+        ({"12345"}, {"67890"}, False),
+        # At least one meter is new, so the account gets sensors of its own.
+        ({"12345", "99999"}, set(), True),
+        ({"12345"}, {"99999"}, True),
+        ({"99999"}, set(), True),
+        # An account without meters says nothing about a duplicate.
+        (set(), set(), True),
+    ],
+)
+async def test_an_account_whose_meters_are_all_set_up_is_refused(
+    hass: HomeAssistant, mock_brunata_client, mock_meter, reported, unresolved, created
+):
+    """Its entry would get no sensors at all."""
+    other = MockConfigEntry(
+        domain=DOMAIN, data={"email": "other@example.com", "password": "password123"}
+    )
+    other.add_to_hass(hass)
+    _add_meter_device(hass, other, "12345")
+    _add_meter_device(hass, other, "67890")
+    mock_brunata_client.async_get_meters = AsyncMock(
+        return_value=dict.fromkeys(reported, mock_meter)
+    )
+    mock_brunata_client.last_parse_report.return_value = ParseReport(
+        frozenset(unresolved), len(reported | unresolved)
+    )
+
+    with patch("custom_components.brunata.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}, data=CREDENTIALS
+        )
+        await hass.async_block_till_done()
+
+    if created:
+        assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
+    else:
+        assert result["type"] == data_entry_flow.FlowResultType.ABORT
+        assert result["reason"] == "meters_already_configured"
+
+
 # --- Re-authentication ------------------------------------------------------
 
 
@@ -180,7 +234,7 @@ async def test_reauth_replaces_the_stored_password(
     assert form["step_id"] == "reauth_confirm"
 
     with (
-        patch(_VALIDATE_INPUT, return_value={"title": ENTRY_TITLE}),
+        patch(_VALIDATE_INPUT, return_value=frozenset()),
         patch(
             "custom_components.brunata.BrunataDataUpdateCoordinator._async_update_data",
             return_value={},
@@ -256,6 +310,40 @@ async def test_flow_reauth_cannot_connect(hass: HomeAssistant, mock_brunata_clie
 
     assert result2["type"] == data_entry_flow.FlowResultType.FORM
     assert result2["errors"] == {"base": "cannot_connect"}
+
+
+async def test_reauth_does_not_succeed_while_the_meters_are_refused(
+    hass: HomeAssistant,
+):
+    """The login is accepted but the meter list answers 401. Accepting the
+    password here would reload the entry, fail and ask for it again."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"email": "test@example.com", "password": "old_password"},
+    )
+    entry.add_to_hass(hass)
+    form = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_REAUTH, "entry_id": entry.entry_id},
+    )
+
+    with (
+        patch(
+            "custom_components.brunata.api.auth.BrunataAuth.async_ensure_token"
+        ) as login,
+        patch(
+            "custom_components.brunata.api.client.async_request",
+            return_value=httpx.Response(401),
+        ),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            form["flow_id"], {"password": "new_password123"}
+        )
+
+    assert login.await_count == 2
+    assert result["type"] == data_entry_flow.FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert entry.data["password"] == "old_password"
 
 
 async def test_reauth_asks_for_the_password_only(
@@ -350,7 +438,7 @@ async def test_flow_user_normalises_email_before_looking_for_it(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": ENTRY_TITLE},
+        return_value=frozenset(),
     ):
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -377,7 +465,7 @@ async def test_flow_user_stores_and_logs_in_with_the_normalised_email(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": ENTRY_TITLE},
+        return_value=frozenset(),
     ) as validate:
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -413,7 +501,7 @@ async def test_reauth_logs_in_with_the_normalised_email(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": ENTRY_TITLE},
+        return_value=frozenset(),
     ) as validate, patch(
         "custom_components.brunata.BrunataDataUpdateCoordinator._async_update_data",
         return_value={},
@@ -456,7 +544,7 @@ async def test_reconfigure_updates_the_password(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": ENTRY_TITLE},
+        return_value=frozenset(),
     ) as validate:
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -473,12 +561,10 @@ async def test_reconfigure_updates_the_password(
     assert entry.data["email"] == "test@example.com"
 
 
-async def test_reconfigure_with_the_same_address_does_not_list_meters(
+async def test_reconfigure_with_the_same_address_accepts_a_missing_meter(
     hass: HomeAssistant, mock_brunata_client
 ):
-    """An unchanged address is a password change, and a password change must
-    stay one round trip.
-    """
+    """A meter Brunata has dismounted must not block a password change."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={"email": "test@example.com", "password": "old_password"},
@@ -493,10 +579,8 @@ async def test_reconfigure_with_the_same_address_does_not_list_meters(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": ENTRY_TITLE},
-    ), patch(
-        "custom_components.brunata.config_flow._async_missing_meters"
-    ) as missing_meters:
+        return_value=frozenset(),
+    ):
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {"email": "test@example.com", "password": "new_password123"},
@@ -504,7 +588,6 @@ async def test_reconfigure_with_the_same_address_does_not_list_meters(
         await hass.async_block_till_done()
 
     assert result2["reason"] == "reconfigure_successful"
-    assert missing_meters.call_count == 0
 
 
 async def test_reconfigure_normalises_an_address_stored_before_1_4_0(
@@ -525,7 +608,7 @@ async def test_reconfigure_normalises_an_address_stored_before_1_4_0(
 
     with patch(
         "custom_components.brunata.config_flow.validate_input",
-        return_value={"title": ENTRY_TITLE},
+        return_value=frozenset(),
     ) as validate:
         result2 = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -688,7 +771,7 @@ async def test_an_account_stored_before_1_4_0_cannot_be_added_again(
 
     assert result["type"] == data_entry_flow.FlowResultType.ABORT
     assert result["reason"] == "already_configured"
-    assert mock_brunata_client.async_validate_credentials.await_count == 0
+    assert mock_brunata_client.async_get_meters.await_count == 0
 
 
 @pytest.mark.parametrize("stored", ["taken@example.com", "Taken@Example.com"])
@@ -721,7 +804,6 @@ async def test_reconfigure_refuses_an_address_another_entry_already_has(
     assert result2["reason"] == "account_already_configured"
     assert entry.data["email"] == "old@example.com"
     assert mock_brunata_client.async_get_meters.await_count == 0
-    assert mock_brunata_client.async_validate_credentials.await_count == 0
 
 
 async def test_reconfigure_moving_still_checks_the_password(
@@ -812,3 +894,23 @@ async def test_reconfigure_closes_the_client_after_listing_meters(
 
     assert result2["reason"] == "meter_mismatch"
     assert mock_brunata_client.async_close.await_count == 1
+
+
+# --- translations ----------------------------------------------------------
+
+TRANSLATIONS = sorted(
+    (Path(config_flow.__file__).parent / "translations").glob("*.json")
+)
+
+
+@pytest.mark.parametrize("path", TRANSLATIONS, ids=lambda path: path.stem)
+def test_every_login_field_has_a_help_text(path: Path):
+    """In every language, and with the same keys as the English file."""
+    config = json.loads(path.read_text(encoding="utf-8"))["config"]
+    english = json.loads(path.with_name("en.json").read_text(encoding="utf-8"))["config"]
+
+    for step in config["step"].values():
+        assert step["data_description"].keys() == step["data"].keys()
+        assert all(step["data_description"].values())
+    for section in ("step", "error", "abort"):
+        assert config[section].keys() == english[section].keys()
