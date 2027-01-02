@@ -20,8 +20,9 @@ from .errors import (
     BrunataAuthError,
     BrunataConnectionError,
     BrunataError,
+    redact_email,
 )
-from .models import BrunataMeter, ParseReport
+from .models import BrunataMeter, ParseReport, log_label, shared_names
 from .parse import format_date, parse_reading_date, parse_timestamp
 
 __all__ = [
@@ -34,6 +35,9 @@ __all__ = [
     "BrunataMeter",
     "ParseReport",
     "format_date",
+    "log_label",
     "parse_reading_date",
     "parse_timestamp",
+    "redact_email",
+    "shared_names",
 ]
