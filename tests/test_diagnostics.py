@@ -1,8 +1,11 @@
 """Test Brunata diagnostics."""
 
+import logging
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.brunata.api import (
@@ -254,3 +257,27 @@ async def test_a_rejected_login_shows_in_the_report(
 
     report = (await async_get_config_entry_diagnostics(hass, entry))["coordinator"]
     assert report["login_retry_at"] == entry.runtime_data.login_retry_at.isoformat()
+
+
+async def test_a_disabled_allocator_shows_in_the_report_and_the_log(
+    hass: HomeAssistant, mock_brunata_client, mock_meter, caplog
+):
+    """It is missing from the total, and nothing else says so."""
+    allocator = replace(mock_meter, meter_type="Radiator", meter_type_code=1, unit="units")
+    entry = await _setup(hass, mock_brunata_client, allocator)
+    report = (await async_get_config_entry_diagnostics(hass, entry))["coordinator"]
+    assert report["disabled_allocator_ids"] == []
+    assert "left out of the total" not in caplog.text
+
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, "brunata_12345_consumption")
+    registry.async_update_entity(
+        entity_id, disabled_by=er.RegistryEntryDisabler.USER
+    )
+    with caplog.at_level(logging.INFO):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    report = (await async_get_config_entry_diagnostics(hass, entry))["coordinator"]
+    assert report["disabled_allocator_ids"] == ["12345"]
+    assert "Heat cost allocator 12345 is left out of the total" in caplog.text
