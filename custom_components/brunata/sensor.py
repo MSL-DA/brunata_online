@@ -6,7 +6,6 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from collections.abc import Callable
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -26,11 +25,12 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
+from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from . import BrunataConfigEntry, BrunataDataUpdateCoordinator
+from .allocator_total import AllocatorReadings, BrunataAllocatorTotalSensor
 from .api import (
     BASE_URL,
     BrunataApiError,
@@ -41,7 +41,6 @@ from .api import (
     parse_timestamp,
 )
 from .const import (
-    ALLOCATOR_TOTAL_DEVICE_SUFFIX,
     DEVICE_ID_PREFIX,
     DOMAIN,
     HEAT_COST_ALLOCATOR_TYPE,
@@ -199,72 +198,6 @@ class BrunataRestoredData(ExtraStoredData):
         return cls(restored["meter_no"], restored["mounting_date"])
 
 
-class AllocatorReadings:
-    """The accepted readings of an account's heat cost allocators.
-
-    Written by each allocator's consumption sensor, read by the total sensor.
-    """
-
-    def __init__(self) -> None:
-        """Initialize."""
-        self.values: dict[str, float] = {}
-        self.units: dict[str, str] = {}
-        self._listener: Callable[[], None] | None = None
-
-    @callback
-    def report(self, meter_id: str, value: float, unit: str) -> None:
-        """Record a meter's accepted value and tell the total sensor."""
-        if self.values.get(meter_id) == value and self.units.get(meter_id) == unit:
-            return
-        self.values[meter_id] = value
-        self.units[meter_id] = unit
-        if self._listener is not None:
-            self._listener()
-
-    @callback
-    def set_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
-        """Register the total sensor. Returns a function that removes it."""
-        self._listener = listener
-
-        def _remove() -> None:
-            self._listener = None
-
-        return _remove
-
-
-@dataclass(frozen=True, slots=True)
-class AllocatorTotalData(ExtraStoredData):
-    """The total and the last value counted for each meter."""
-
-    total: float
-    baselines: dict[str, float]
-
-    def as_dict(self) -> dict[str, Any]:
-        """Serialise for the restore store."""
-        return {"total": self.total, "baselines": dict(self.baselines)}
-
-    @classmethod
-    def from_dict(cls, restored: dict[str, Any]) -> AllocatorTotalData | None:
-        """Rebuild from the restore store, or None if it cannot be read."""
-        if not isinstance(restored, dict):
-            return None
-        total = restored.get("total")
-        baselines = restored.get("baselines")
-        if (
-            not isinstance(total, (int, float))
-            or isinstance(total, bool)
-            or not isinstance(baselines, dict)
-        ):
-            return None
-        try:
-            return cls(
-                float(total),
-                {str(key): float(value) for key, value in baselines.items()},
-            )
-        except (TypeError, ValueError):
-            return None
-
-
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: BrunataConfigEntry,
@@ -337,10 +270,36 @@ async def async_setup_entry(
     entry.async_on_unload(coordinator.async_add_listener(_register_unseen_meters))
 
 
-class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSensor):
-    """Representation of a Brunata meter."""
+class BrunataMeterEntity(CoordinatorEntity[BrunataDataUpdateCoordinator]):
+    """What the two sensors of a meter share."""
 
     _attr_has_entity_name = True
+
+    def __init__(
+        self, coordinator: BrunataDataUpdateCoordinator, meter: BrunataMeter
+    ) -> None:
+        """Initialize the entity."""
+        super().__init__(coordinator)
+        self._meter_id = meter.meter_id
+
+    @property
+    def available(self) -> bool:
+        """Available while Brunata still reports this meter.
+
+        A failed update does not make the sensor unavailable; neither does a
+        unit that did not resolve this poll.
+        """
+        if self._attr_native_value is None:
+            return False
+        data = self.coordinator.data
+        if data is None or self._meter_id in data:
+            return True
+        return self._meter_id in self.coordinator.last_parse.unresolved_unit_meter_ids
+
+
+class BrunataSensor(BrunataMeterEntity, RestoreSensor):
+    """Representation of a Brunata meter."""
+
     _attr_translation_key = "consumption"
 
     def __init__(
@@ -350,8 +309,7 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
         allocator_readings: AllocatorReadings | None = None,
     ) -> None:
         """Initialize the sensor."""
-        super().__init__(coordinator)
-        self._meter_id = meter.meter_id
+        super().__init__(coordinator, meter)
         # Only heat cost allocators feed the total sensor.
         self._allocator_readings = (
             allocator_readings
@@ -404,9 +362,7 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
         else:
             self._attr_icon = "mdi:gauge"
 
-        self._cumulative = _is_cumulative_unit(
-            unit, self._attr_native_unit_of_measurement or ""
-        )
+        self._cumulative = _is_cumulative_unit(unit, raw_unit)
         self._attr_state_class = (
             SensorStateClass.TOTAL_INCREASING
             if self._cumulative
@@ -464,7 +420,6 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
 
         last_state = await self.async_get_last_state()
         if last_state is not None and last_state.state not in (
-            None,
             STATE_UNKNOWN,
             STATE_UNAVAILABLE,
         ):
@@ -893,17 +848,6 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
         )
 
     @property
-    def available(self) -> bool:
-        """Available while Brunata still reports this meter.
-
-        A failed update does not make the sensor unavailable; neither does a
-        unit that did not resolve this poll.
-        """
-        if self._attr_native_value is None:
-            return False
-        return _meter_still_reported(self.coordinator, self._meter_id)
-
-    @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the state attributes."""
         attributes: dict[str, Any] = {}
@@ -916,25 +860,12 @@ class BrunataSensor(CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreSens
         return attributes
 
 
-def _meter_still_reported(
-    coordinator: BrunataDataUpdateCoordinator, meter_id: str
-) -> bool:
-    """Return True while Brunata still lists this meter. Shared by both sensors."""
-    data = coordinator.data
-    if data is None or meter_id in data:
-        return True
-    return meter_id in coordinator.last_parse.unresolved_unit_meter_ids
-
-
-class BrunataReadingTimeSensor(
-    CoordinatorEntity[BrunataDataUpdateCoordinator], SensorEntity
-):
+class BrunataReadingTimeSensor(BrunataMeterEntity, SensorEntity):
     """When Brunata's latest reading for a meter was taken (issue #89).
 
     Shown whether or not the consumption sensor accepted the value.
     """
 
-    _attr_has_entity_name = True
     _attr_translation_key = "reading_time"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -943,8 +874,7 @@ class BrunataReadingTimeSensor(
         self, coordinator: BrunataDataUpdateCoordinator, meter: BrunataMeter
     ) -> None:
         """Initialize the sensor."""
-        super().__init__(coordinator)
-        self._meter_id = meter.meter_id
+        super().__init__(coordinator, meter)
         self._attr_unique_id = f"brunata_{self._meter_id}_reading_time"
         # Identifiers only; the consumption sensor owns the device details.
         self._attr_device_info = dr.DeviceInfo(
@@ -959,118 +889,3 @@ class BrunataReadingTimeSensor(
         if meter is not None and meter.reading_time is not None:
             self._attr_native_value = meter.reading_time
         super()._handle_coordinator_update()
-
-    @property
-    def available(self) -> bool:
-        """Available on the same terms as the consumption sensor."""
-        if self._attr_native_value is None:
-            return False
-        return _meter_still_reported(self.coordinator, self._meter_id)
-
-
-class BrunataAllocatorTotalSensor(
-    CoordinatorEntity[BrunataDataUpdateCoordinator], RestoreEntity, SensorEntity
-):
-    """The combined consumption of all heat cost allocators on the account.
-
-    Counts what the allocators' own sensors accept: an increase adds the
-    difference, and a fall (an annual reset or a replaced meter, both already
-    accepted by that sensor) adds the new value. The total therefore never
-    falls, so a reset that the allocators report at different times cannot be
-    counted twice in the statistics.
-
-    Starts at 0 when it is first created; a meter's first reading is only its
-    baseline.
-    """
-
-    _attr_has_entity_name = True
-    _attr_translation_key = "allocator_total"
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
-    _attr_suggested_display_precision = 1
-    _attr_icon = "mdi:radiator"
-
-    def __init__(
-        self,
-        coordinator: BrunataDataUpdateCoordinator,
-        entry_id: str,
-        readings: AllocatorReadings,
-        unit: str,
-    ) -> None:
-        """Initialize the sensor."""
-        super().__init__(coordinator)
-        self._readings = readings
-        self._unit = unit
-        self._attr_native_unit_of_measurement = unit
-        self._attr_unique_id = f"brunata_{entry_id}_allocator_total"
-        self._attr_device_info = dr.DeviceInfo(
-            identifiers={(DOMAIN, f"{entry_id}{ALLOCATOR_TOTAL_DEVICE_SUFFIX}")},
-            translation_key="heat_cost_allocators",
-            manufacturer="Brunata",
-            configuration_url=BASE_URL,
-        )
-        self._total: float | None = None
-        self._baselines: dict[str, float] = {}
-        self._other_units_logged: set[str] = set()
-
-    async def async_added_to_hass(self) -> None:
-        """Restore the total and start following the allocators."""
-        await super().async_added_to_hass()
-
-        last_extra = await self.async_get_last_extra_data()
-        if last_extra is not None:
-            restored = AllocatorTotalData.from_dict(last_extra.as_dict())
-            if restored is not None:
-                self._total = restored.total
-                self._baselines = dict(restored.baselines)
-
-        self.async_on_remove(self._readings.set_listener(self._async_readings_changed))
-        self._fold_readings()
-
-    @property
-    def extra_restore_state_data(self) -> AllocatorTotalData | None:
-        """Persist the total and the last value counted for each meter."""
-        if self._total is None:
-            return None
-        return AllocatorTotalData(self._total, dict(self._baselines))
-
-    @callback
-    def _async_readings_changed(self) -> None:
-        """Fold in a changed reading and write the new total."""
-        self._fold_readings()
-        self.async_write_ha_state()
-
-    @callback
-    def _fold_readings(self) -> None:
-        """Add every allocator's change since it was last counted."""
-        total = self._total or 0.0
-        for meter_id, value in self._readings.values.items():
-            unit = self._readings.units.get(meter_id)
-            if unit != self._unit:
-                if meter_id not in self._other_units_logged:
-                    self._other_units_logged.add(meter_id)
-                    _LOGGER.warning(
-                        "Heat cost allocator %s reports in %r, not %r like the "
-                        "others; it is left out of the total",
-                        meter_id,
-                        unit,
-                        self._unit,
-                    )
-                continue
-            # A meter's first reading is only its baseline.
-            baseline = self._baselines.get(meter_id)
-            if baseline is not None and value > baseline:
-                total += value - baseline
-            elif baseline is not None and value < baseline:
-                total += value
-            self._baselines[meter_id] = value
-        if self._total is None and not self._baselines:
-            return
-        # Rounded so float error does not build up over the years.
-        self._total = round(total, 6)
-        self._attr_native_value = self._total
-
-    @property
-    def available(self) -> bool:
-        """Available once there is a total."""
-        return self._attr_native_value is not None
-
