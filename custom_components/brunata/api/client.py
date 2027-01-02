@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from functools import partial
@@ -13,7 +14,7 @@ from homeassistant.core import HomeAssistant
 
 from .auth import BrunataAuth
 from .const import API_URL, DEFAULT_HEADERS, LOCALE, REFERER_URL, REQUEST_TIMEOUT
-from .errors import BrunataApiError, BrunataAuthError
+from .errors import BrunataApiError, BrunataAuthError, BrunataConnectionError, BrunataError
 from .http import _payload, _token_was_refused, async_request
 from .models import BrunataMeter, ParseReport
 from .parse import _parse_daily_consumption, _parse_meters
@@ -33,7 +34,13 @@ class BrunataApiClient:
         self._meter_types: list[str] = []
         self._measurement_units: list[str] = []
         self._lookup_tables_loaded = False
+        # A unit did not resolve, so the next poll fetches the tables again.
+        self._lookup_tables_outdated = False
         self._last_parse_report = ParseReport(frozenset(), 0)
+        # Brunata's answers about consumption since the last poll, by
+        # allocation unit and period. A failure is an answer too.
+        self._consumption_lock = asyncio.Lock()
+        self._consumption_answers: dict[tuple[str, datetime, datetime], Any] = {}
 
     @classmethod
     async def async_create(
@@ -74,6 +81,7 @@ class BrunataApiClient:
 
     async def async_get_meters(self) -> dict[str, BrunataMeter]:
         """Return every mounted meter, keyed by meter ID."""
+        self._consumption_answers.clear()
         await self._async_ensure_lookup_tables()
 
         response = await self._async_authenticated_get(
@@ -86,6 +94,7 @@ class BrunataApiClient:
             measurement_units=self._measurement_units,
         )
         self._last_parse_report = parsed.report
+        self._lookup_tables_outdated = bool(parsed.report.unresolved_unit_meter_ids)
         return parsed.meters
 
     async def async_get_daily_consumption(
@@ -103,8 +112,25 @@ class BrunataApiClient:
         None if the meter is not in the answer.
 
         The endpoint takes no meter id. It returns every meter in the
-        allocation unit, and the meter is picked out by meterId.
+        allocation unit, and the meter is picked out by meterId. Meters asking
+        about the same period after the same poll therefore share one request.
         """
+        key = (allocation_unit, start, end)
+        async with self._consumption_lock:
+            if key not in self._consumption_answers:
+                try:
+                    self._consumption_answers[key] = await self._async_fetch_consumption(*key)
+                except BrunataError as err:
+                    self._consumption_answers[key] = err
+            answer = self._consumption_answers[key]
+        if isinstance(answer, BrunataError):
+            raise answer
+        return _parse_daily_consumption(answer, meter_id, start, end)
+
+    async def _async_fetch_consumption(
+        self, allocation_unit: str, start: datetime, end: datetime
+    ) -> Any:
+        """Fetch the daily consumption of every meter in an allocation unit."""
         response = await self._async_authenticated_get(
             f"{API_URL}/consumer/consumption",
             params={
@@ -114,18 +140,30 @@ class BrunataApiClient:
                 "allocationunit": allocation_unit,
             },
         )
-        return _parse_daily_consumption(_payload(response), meter_id, start, end)
+        return _payload(response)
 
     async def _async_ensure_lookup_tables(self) -> None:
-        """Fetch the lookup tables once per client, or fail the update.
+        """Fetch the lookup tables if needed, or fail the update.
 
         Without them a unit would be a bare number, and Home Assistant treats
         a changed unit as a new series and drops the old statistics. Failing
         one poll is the cheaper outcome.
-        """
-        if self._lookup_tables_loaded:
-            return
 
+        Tables already held are fetched again only after a unit did not
+        resolve, and are kept if that fails: they still serve the other meters.
+        """
+        if not self._lookup_tables_loaded:
+            await self._async_load_lookup_tables()
+        elif self._lookup_tables_outdated:
+            try:
+                await self._async_load_lookup_tables()
+            except (BrunataApiError, BrunataConnectionError) as err:
+                if isinstance(err, BrunataApiError) and err.status == 429:
+                    raise
+                _LOGGER.debug("Keeping the lookup tables already loaded: %s", err)
+
+    async def _async_load_lookup_tables(self) -> None:
+        """Fetch the lookup tables, replacing those held only if they are usable."""
         response = await self._async_authenticated_get(
             f"{API_URL}/locales/{LOCALE}/common"
         )
