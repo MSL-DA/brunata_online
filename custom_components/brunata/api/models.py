@@ -2,9 +2,32 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import NamedTuple
+
+
+def meter_name(meter_type: str, placement: str | None, meter_id: str) -> str:
+    """Name a meter after its placement, or its id if it has none."""
+    if placement:
+        return f"{meter_type} - {placement}"
+    return f"{meter_type} ({meter_id})"
+
+
+def shared_names(names: Mapping[str, str]) -> set[str]:
+    """Return the names, given by meter id, that more than one meter has."""
+    return {name for name, count in Counter(names.values()).items() if count > 1}
+
+
+def log_label(name: str, meter_id: str, *, shared: bool) -> str:
+    """Return a meter's name for the log, on one line.
+
+    The id is added only if another meter has the same name.
+    """
+    label = " ".join(name.split())
+    return f"{label} ({meter_id})" if shared else label
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +50,8 @@ class BrunataMeter:
     # The full latestReadingDate with time and offset, for the timestamp
     # sensor. None if Brunata sent no offset.
     reading_time: datetime | None = None
-    # The customer's own label in Brunata Online, e.g. "Cold water".
+    # The customer's own label in Brunata Online, e.g. "Cold water". Free text;
+    # _parse_meters() removes an email address from it.
     placement: str | None = None
     mounting_date: datetime | None = None
     # Brunata's stated precision. Wrong for heat cost allocators (0, while the
@@ -37,6 +61,18 @@ class BrunataMeter:
     # Brunata's meter group, e.g. "O" for heating, "K"/"W" for cold/hot water.
     # Needed by async_get_daily_consumption().
     allocation_unit: str | None = None
+    # Another meter on the account has the same name.
+    name_is_shared: bool = False
+
+    @property
+    def name(self) -> str:
+        """The name of the meter's device."""
+        return meter_name(self.meter_type, self.placement, self.meter_id)
+
+    @property
+    def log_name(self) -> str:
+        """The name used for the meter in the log."""
+        return log_label(self.name, self.meter_id, shared=self.name_is_shared)
 
 
 class ParseReport(NamedTuple):
