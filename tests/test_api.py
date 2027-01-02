@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 
+import asyncio
 import itertools
 import logging
 import re
@@ -1317,3 +1318,141 @@ def test_an_email_in_brunatas_own_message_is_removed(address):
 def test_an_error_without_an_email_keeps_its_message():
     text = "Unexpected redirect after login: https://online.brunata.com/x"
     assert str(BrunataApiError(text)) == text
+
+
+class RoutedHttp:
+    """Answers by endpoint, from a list whose last entry repeats."""
+
+    def __init__(self, **answers):
+        self.answers = answers
+        self.calls = []
+
+    async def request(self, method, url, **kwargs):
+        # Lets other tasks run, as a real request does.
+        await asyncio.sleep(0)
+        endpoint = url.rsplit("/", 1)[-1]
+        self.calls.append(endpoint)
+        queue = self.answers[endpoint]
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _routed_client(**answers):
+    http = RoutedHttp(**answers)
+    client = BrunataApiClient("user@example.com", "s3cret", http)
+    _mark_logged_in(client)
+    return client, http
+
+
+def _tables(units):
+    return FakeResponse(
+        200, json_data={"mappers": {"meterType": METER_TYPES, "measurementUnit": units}}
+    )
+
+
+async def test_an_unknown_unit_makes_the_next_poll_fetch_the_tables_again():
+    """A unit Brunata adds later is then recognised without a reload."""
+    client, http = _routed_client(
+        common=[_tables(["undefined"]), _tables(MEASUREMENT_UNITS)],
+        metersforconsumer=[FakeResponse(200, json_data=[_meter_item("abc")])],
+    )
+
+    assert await client.async_get_meters() == {}
+    assert set(await client.async_get_meters()) == {"abc"}
+    assert http.calls.count("common") == 2
+
+    # Every unit resolves now, so the tables are left alone.
+    await client.async_get_meters()
+    assert http.calls.count("common") == 2
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        FakeResponse(503),
+        FakeResponse(200, json_data={"mappers": {}}),
+        httpx.ConnectError("down"),
+    ],
+)
+async def test_tables_that_cannot_be_fetched_again_do_not_cost_the_other_meters(failure):
+    unknown = {**_meter_item("new"), "unit": "99"}
+    client, _ = _routed_client(
+        common=[_tables(MEASUREMENT_UNITS), failure],
+        metersforconsumer=[FakeResponse(200, json_data=[_meter_item("abc"), unknown])],
+    )
+
+    assert set(await client.async_get_meters()) == {"abc"}
+    assert set(await client.async_get_meters()) == {"abc"}
+    assert client._measurement_units == MEASUREMENT_UNITS
+
+
+async def test_a_rate_limit_on_the_tables_still_ends_the_poll():
+    """The coordinator has to see a 429, or the pause Brunata asks for is missed."""
+    client, http = _routed_client(
+        common=[_tables(["undefined"]), FakeResponse(429)],
+        metersforconsumer=[FakeResponse(200, json_data=[_meter_item("abc")])],
+    )
+
+    await client.async_get_meters()
+    with pytest.raises(BrunataApiError) as err:
+        await client.async_get_meters()
+    assert err.value.status == 429
+    assert http.calls.count("metersforconsumer") == 1
+
+
+_PERIOD = (datetime(2025, 12, 31, tzinfo=_CET), datetime(2026, 1, 2, tzinfo=_CET))
+
+
+async def test_meters_asking_about_the_same_period_share_one_request():
+    client, http = _routed_client(
+        common=[_tables(MEASUREMENT_UNITS)],
+        consumption=[FakeResponse(200, json_data=_consumption_payload())],
+        metersforconsumer=[FakeResponse(200, json_data=[])],
+    )
+
+    days = await asyncio.gather(
+        *(
+            client.async_get_daily_consumption(meter_id, "O", *_PERIOD)
+            for meter_id in ("4711", "4711", "not listed")
+        )
+    )
+    assert days == [[6.0, 7.0], [6.0, 7.0], None]
+    assert http.calls == ["consumption"]
+
+    # Another period is another question.
+    await client.async_get_daily_consumption("4711", "O", _PERIOD[0], _PERIOD[0])
+    assert http.calls.count("consumption") == 2
+
+    # So is the same one after the next poll: the figures may have changed.
+    await client.async_get_meters()
+    await client.async_get_daily_consumption("4711", "O", *_PERIOD)
+    assert http.calls.count("consumption") == 3
+
+
+async def test_a_failed_consumption_request_is_shared_too():
+    """Otherwise every meter repeats it against a server that is already down."""
+    client, http = _routed_client(consumption=[FakeResponse(503)])
+
+    results = await asyncio.gather(
+        *(client.async_get_daily_consumption(str(i), "O", *_PERIOD) for i in range(8)),
+        return_exceptions=True,
+    )
+    assert [getattr(result, "status", None) for result in results] == [503] * 8
+    assert http.calls == ["consumption"]
+
+
+async def test_a_cancelled_consumption_request_does_not_stop_the_other_meters():
+    """Removing one sensor cancels its question, not everyone's."""
+    client, _ = _routed_client(
+        consumption=[FakeResponse(200, json_data=_consumption_payload())]
+    )
+    first, second = (
+        asyncio.create_task(client.async_get_daily_consumption("4711", "O", *_PERIOD))
+        for _ in range(2)
+    )
+    await asyncio.sleep(0)
+    first.cancel()
+    assert await second == [6.0, 7.0]
+    assert first.cancelled()
