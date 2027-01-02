@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant
 
 from . import BrunataConfigEntry
 from .api import BrunataApiError, BrunataMeter, format_date
+from .sensor import disabled_allocator_ids
 
 TO_REDACT = {CONF_EMAIL, CONF_PASSWORD}
 
@@ -91,6 +92,8 @@ async def async_get_config_entry_diagnostics(
             "unresolved_unit_meter_ids": sorted(
                 coordinator.last_parse.unresolved_unit_meter_ids
             ),
+            # Left out of the total, because their sensors are disabled.
+            "disabled_allocator_ids": disabled_allocator_ids(hass, meters),
         },
         "api": client.diagnostics(),
         "meters": [_meter_diagnostics(meter) for meter in meters.values()],
