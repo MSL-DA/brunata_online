@@ -280,4 +280,4 @@ async def test_a_disabled_allocator_shows_in_the_report_and_the_log(
 
     report = (await async_get_config_entry_diagnostics(hass, entry))["coordinator"]
     assert report["disabled_allocator_ids"] == ["12345"]
-    assert "Heat cost allocator 12345 is left out of the total" in caplog.text
+    assert "Radiator (12345) is left out of the total" in caplog.text

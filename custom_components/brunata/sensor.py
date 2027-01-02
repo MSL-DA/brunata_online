@@ -162,13 +162,6 @@ def _known_and_changed(old: Any, new: Any) -> bool:
     return old is not None and new is not None and old != new
 
 
-def _device_name(meter_type: str, placement: str | None, meter_id: str) -> str:
-    """Name a meter's device after its placement, or its id if it has none."""
-    if placement:
-        return f"{meter_type} - {placement}"
-    return f"{meter_type} ({meter_id})"
-
-
 def _as_date(value: date | datetime | str | None) -> date | None:
     """Return a reading date as a date, or None if it cannot be parsed."""
     # datetime first: it subclasses date.
@@ -338,16 +331,16 @@ async def async_setup_entry(
 
         for meter_id in disabled_allocator_ids(hass, dict(unseen)):
             _LOGGER.info(
-                "Heat cost allocator %s is left out of the total, because its "
-                "consumption sensor is disabled",
-                meter_id,
+                "%s is left out of the total, because its consumption sensor is "
+                "disabled",
+                coordinator.data[meter_id].log_name,
             )
 
         _LOGGER.debug(
             "Registering %s entities for %s meter(s) not yet registered: %s",
             len(entities),
             len(unseen),
-            ", ".join(meter_id for meter_id, _ in unseen),
+            ", ".join(meter.log_name for _, meter in unseen),
         )
         async_add_entities(entities)
 
@@ -488,9 +481,8 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
 
         # Kept to notice when the meter is relabelled in Brunata Online.
         self._placement = meter.placement
-        self._device_name = _device_name(
-            meter.meter_type, meter.placement, self._meter_id
-        )
+        self._device_name = meter.name
+        self._log_name = meter.log_name
         self._device_model = meter.meter_type
         self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, f"{DEVICE_ID_PREFIX}{self._meter_id}")},
@@ -501,12 +493,7 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             # Shown to the owner; redacted only in diagnostics.
             serial_number=meter.meter_no,
         )
-        _LOGGER.debug(
-            "Consumption entity built for meter %s (%s), shown as %r",
-            self._meter_id,
-            self._device_model,
-            self._device_name,
-        )
+        _LOGGER.debug("Consumption entity built for %s", self._log_name)
 
     async def async_added_to_hass(self) -> None:
         """Restore the last reading and the baseline for the decrease guard."""
@@ -571,8 +558,8 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
 
         if unit != native_unit:
             _LOGGER.debug(
-                "Meter %s: ignoring restored value %r in %s, expected %s",
-                self._meter_id,
+                "%s: ignoring restored value %r in %s, expected %s",
+                self._log_name,
                 raw,
                 unit,
                 native_unit,
@@ -582,7 +569,7 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             return float(raw)
         except (TypeError, ValueError):
             _LOGGER.debug(
-                "Meter %s: ignoring non-numeric restored value %r", self._meter_id, raw
+                "%s: ignoring non-numeric restored value %r", self._log_name, raw
             )
             return None
 
@@ -636,12 +623,14 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
         self._placement = meter.placement
         self._transmitting = meter.transmitting
 
-        name = _device_name(meter.meter_type, meter.placement, self._meter_id)
+        name = meter.name
         model = meter.meter_type
         if name != self._device_name or model != self._device_model:
             self._device_name = name
             self._device_model = model
             self._async_update_device_registry(name, model)
+        # After the update above, which logs the old name.
+        self._log_name = meter.log_name
 
         self._is_correction = False
         self._is_new_cycle = False
@@ -729,8 +718,8 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             return
 
         _LOGGER.debug(
-            "Meter %s was relabelled: setting device name to %r and model to %r",
-            self._meter_id,
+            "%s was relabelled: setting device name to %r and model to %r",
+            self._log_name,
             name,
             model,
         )
@@ -782,8 +771,8 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
                     f"mounting date {self._mounting_date} -> {meter.mounting_date}"
                 )
             _LOGGER.info(
-                "Meter %s was replaced (%s): accepting the reset from %s to %s",
-                self._meter_id,
+                "%s was replaced (%s): accepting the reset from %s to %s",
+                self._log_name,
                 ", ".join(signals),
                 previous,
                 value,
@@ -815,8 +804,8 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
 
             if accepted:
                 _LOGGER.info(
-                    "Meter %s annual reset accepted: %s -> %s (reading date %s)",
-                    self._meter_id,
+                    "%s: annual reset accepted, %s -> %s (reading date %s)",
+                    self._log_name,
                     previous,
                     value,
                     meter.reading_date,
@@ -868,9 +857,9 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             pending = ((meter.reading_date, meter.value), meter.reading_time, good)
             self._pending_correction = pending
             _LOGGER.debug(
-                "Meter %s fell from %s to %s; waiting for another reading to show "
+                "%s fell from %s to %s; waiting for another reading to show "
                 "whether %s was too high",
-                self._meter_id,
+                self._log_name,
                 previous,
                 meter.value,
                 previous,
@@ -891,8 +880,8 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
                 return False
             if not self._correction_confirmed:
                 _LOGGER.info(
-                    "Meter %s annual reset accepted: %s -> %s (reading date %s)",
-                    self._meter_id,
+                    "%s: annual reset accepted, %s -> %s (reading date %s)",
+                    self._log_name,
                     previous,
                     meter.value,
                     meter.reading_date,
@@ -901,9 +890,9 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
                 return True
 
         _LOGGER.info(
-            "Meter %s corrected from %s to %s (reading date %s): the earlier "
+            "%s corrected from %s to %s (reading date %s): the earlier "
             "reading was too high",
-            self._meter_id,
+            self._log_name,
             previous,
             meter.value,
             meter.reading_date,
@@ -1006,9 +995,9 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             if isinstance(err, BrunataApiError) and err.status == 429:
                 self.coordinator.async_start_rate_limit_pause(err.retry_after)
             _LOGGER.debug(
-                "Meter %s: could not ask Brunata Online about the fall, will ask "
+                "%s: could not ask Brunata Online about the fall, will ask "
                 "again at the next poll: %s",
-                self._meter_id,
+                self._log_name,
                 err,
             )
             return None
@@ -1037,12 +1026,12 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             return
         self._decrease_warned = True
         _LOGGER.warning(
-            "Meter %s reported a decrease (%s -> %s on %s) that is neither "
+            "%s reported a decrease (%s -> %s on %s) that is neither "
             "a replacement nor an annual reset — keeping the previous "
             "value. If the meter really was reset, check it in Brunata "
             "Online. Further rejections will not be logged until a reading "
             "is accepted again.",
-            self._meter_id,
+            self._log_name,
             previous,
             value,
             reading_date,
@@ -1115,9 +1104,9 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             return True
 
         _LOGGER.debug(
-            "Meter %s fell from %s to %s on %s; asking Brunata Online whether that "
+            "%s fell from %s to %s on %s; asking Brunata Online whether that "
             "was the annual reset",
-            self._meter_id,
+            self._log_name,
             baseline_value,
             fall_value,
             fall_day,
@@ -1160,9 +1149,9 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             is_reset = None
         if is_reset is None:
             _LOGGER.debug(
-                "Meter %s: Brunata Online has no complete consumption for the fall yet, "
+                "%s: Brunata Online has no complete consumption for the fall yet, "
                 "will ask again at the next poll",
-                self._meter_id,
+                self._log_name,
             )
             if not self._waited_long_enough(fall_day):
                 return
