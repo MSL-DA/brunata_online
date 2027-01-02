@@ -17,6 +17,7 @@ from custom_components.brunata.api import (
     BrunataApiError,
     BrunataAuthError,
     BrunataConnectionError,
+    ParseReport,
 )
 from custom_components.brunata.const import DOMAIN
 
@@ -210,3 +211,130 @@ async def test_an_outage_during_the_retry_does_not_count_as_a_rejection(
     )
     await coordinator._async_update_data()
     assert coordinator.async_should_poll(dt_util.utcnow()) is True
+
+
+SERVER_ERROR = BrunataApiError("Brunata Online server error (503)", 503)
+
+
+def _messages(caplog) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records)
+
+
+async def test_a_lasting_server_error_is_an_outage(
+    coordinator, mock_brunata_client, mock_meter, caplog
+):
+    """A 5xx keeps the values and is counted, mixed with connection errors or not."""
+    caplog.set_level(logging.INFO, logger="custom_components.brunata")
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": mock_meter})
+    await coordinator.async_refresh()
+
+    mock_brunata_client.async_get_meters = AsyncMock(
+        side_effect=[SERVER_ERROR, BrunataConnectionError("down"), SERVER_ERROR]
+    )
+    for _ in range(3):
+        await coordinator.async_refresh()
+
+    assert coordinator.data == {"12345": mock_meter}
+    assert coordinator.consecutive_failures == 3
+    assert coordinator.last_connection_error == "Brunata Online server error (503)"
+    assert len(_warnings(caplog)) == 1
+    assert "3 polls in a row" in _warnings(caplog)[0]
+    assert "recovered" not in _messages(caplog)
+    assert "answers again after" not in _messages(caplog)
+
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": mock_meter})
+    await coordinator.async_refresh()
+    assert "answers again after 3 failed polls" in _messages(caplog)
+
+
+@pytest.mark.parametrize("outage", [SERVER_ERROR, BrunataConnectionError("down")])
+async def test_an_outage_after_another_failure_is_not_logged_as_recovered(
+    coordinator, mock_brunata_client, mock_meter, caplog, outage
+):
+    """Home Assistant logs a recovery whenever an update returns normally."""
+    caplog.set_level(logging.INFO, logger="custom_components.brunata")
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": mock_meter})
+    await coordinator.async_refresh()
+
+    mock_brunata_client.async_get_meters = AsyncMock(
+        side_effect=[BrunataApiError("endpoint not found", 404), outage]
+    )
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is False
+    assert coordinator.consecutive_failures == 1
+    assert coordinator.data == {"12345": mock_meter}
+    assert "recovered" not in _messages(caplog)
+
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": mock_meter})
+    await coordinator.async_refresh()
+    assert "recovered" in _messages(caplog)
+
+
+async def test_an_empty_meter_list_must_be_confirmed_by_the_next_poll(
+    coordinator, mock_brunata_client, mock_meter, caplog, freezer: FrozenDateTimeFactory
+):
+    """One empty answer would otherwise make every sensor unavailable at once."""
+    meters = {"12345": mock_meter}
+    full = ParseReport(frozenset(), 1)
+    empty = ParseReport(frozenset(), 0)
+
+    async def _poll(answer, report):
+        mock_brunata_client.async_get_meters = AsyncMock(return_value=answer)
+        mock_brunata_client.last_parse_report.return_value = report
+        await coordinator.async_refresh()
+
+    await _poll(meters, full)
+    # Two manual refreshes within minutes are not two polls.
+    for _ in range(2):
+        freezer.tick(timedelta(minutes=1))
+        await _poll({}, empty)
+        assert coordinator.data == meters
+        assert coordinator.last_parse == full
+
+    # A normal answer starts over.
+    freezer.tick(timedelta(hours=1))
+    await _poll(meters, full)
+    freezer.tick(timedelta(hours=1))
+    await _poll({}, empty)
+    assert coordinator.data == meters
+    assert _warnings(caplog) == []
+
+    for _ in range(3):
+        freezer.tick(timedelta(hours=1))
+        await _poll({}, empty)
+        assert coordinator.data == {}
+    assert len(_warnings(caplog)) == 1
+    assert "still lists no meters" in _warnings(caplog)[0]
+
+    await _poll(meters, full)
+    assert coordinator.data == meters
+
+
+async def test_an_account_without_meters_is_not_warned_about(
+    coordinator, mock_brunata_client, caplog, freezer: FrozenDateTimeFactory
+):
+    mock_brunata_client.last_parse_report.return_value = ParseReport(frozenset(), 0)
+    for _ in range(3):
+        await coordinator.async_refresh()
+        freezer.tick(timedelta(hours=1))
+    assert coordinator.data == {}
+    assert _warnings(caplog) == []
+
+
+async def test_an_empty_list_still_shows_that_the_login_works(
+    coordinator, mock_brunata_client, mock_meter, freezer: FrozenDateTimeFactory
+):
+    """So a later rejection is tried again at the next poll, not the next day."""
+    coordinator.data = {"12345": mock_meter}
+    mock_brunata_client.async_get_meters = AsyncMock(
+        side_effect=BrunataAuthError("credentials rejected")
+    )
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+    freezer.tick(timedelta(hours=1))
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={})
+    mock_brunata_client.last_parse_report.return_value = ParseReport(frozenset(), 0)
+    await coordinator._async_update_data()
+    assert coordinator.login_retry_at is None
