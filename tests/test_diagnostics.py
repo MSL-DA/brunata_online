@@ -5,7 +5,11 @@ from unittest.mock import AsyncMock
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.brunata.api import BrunataApiError, BrunataConnectionError
+from custom_components.brunata.api import (
+    BrunataApiError,
+    BrunataAuthError,
+    BrunataConnectionError,
+)
 from custom_components.brunata.const import DOMAIN
 from custom_components.brunata.diagnostics import (
     async_get_config_entry_diagnostics,
@@ -220,6 +224,7 @@ async def test_diagnostics_shows_an_outage(
     assert report["last_connection_error"] == "Cannot reach Brunata Online: down"
     assert report["last_success"] == coordinator.last_success.isoformat()
     assert report["rate_limited_until"] is None
+    assert report["login_retry_at"] is None
 
     mock_brunata_client.async_get_meters = AsyncMock(
         return_value={"12345": mock_meter}
@@ -228,3 +233,24 @@ async def test_diagnostics_shows_an_outage(
     report = (await async_get_config_entry_diagnostics(hass, entry))["coordinator"]
     assert report["consecutive_connection_failures"] == 0
     assert report["last_connection_error"] is None
+
+
+async def test_a_rejected_login_shows_in_the_report(
+    hass: HomeAssistant, mock_brunata_client, mock_meter
+):
+    """Otherwise a report cannot tell why the polls have stopped."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={"email": "test@example.com", "password": "password123"}
+    )
+    entry.add_to_hass(hass)
+    mock_brunata_client.async_get_meters = AsyncMock(return_value={"12345": mock_meter})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    mock_brunata_client.async_get_meters = AsyncMock(
+        side_effect=BrunataAuthError("credentials rejected")
+    )
+    await entry.runtime_data.async_refresh()
+
+    report = (await async_get_config_entry_diagnostics(hass, entry))["coordinator"]
+    assert report["login_retry_at"] == entry.runtime_data.login_retry_at.isoformat()
