@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
+    DOMAIN as SENSOR_DOMAIN,
     RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
@@ -24,6 +25,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -64,6 +66,18 @@ _UNDECIDED_AFTER = timedelta(days=2)
 
 # Brunata may round its daily figures, while the readings carry one decimal.
 _CONSUMPTION_TOLERANCE = 1.0
+
+# The accepted readings remembered from before the current one. A fall that
+# stays above one of them corrects a reading that was too high. More than one,
+# because several readings in a row can be wrong.
+_EARLIER_READINGS = 5
+
+# An allocator forgets readings older than this, except the newest. One that is
+# hardly used could otherwise remember zero and take its reset for a correction.
+_EARLIER_READINGS_AGE = timedelta(days=7)
+
+# A reading day, if Brunata sent one, and its value.
+type _Reading = tuple[date | None, float]
 
 
 def _consumption_shows_reset(
@@ -165,6 +179,49 @@ def _as_date(value: date | datetime | str | None) -> date | None:
     return parse_reading_date(value)
 
 
+def _consumption_unique_id(meter_id: str) -> str:
+    """Return the unique id of a meter's consumption sensor.
+
+    The statistics hang on this string. Not built from DEVICE_ID_PREFIX, so
+    changing that prefix cannot rename the sensor.
+    """
+    return f"brunata_{meter_id}_consumption"
+
+
+@callback
+def disabled_allocator_ids(
+    hass: HomeAssistant, meters: dict[str, BrunataMeter]
+) -> list[str]:
+    """Return the heat cost allocators whose consumption sensor is disabled.
+
+    A disabled sensor reports no readings, so they are left out of the total.
+    """
+    registry = er.async_get(hass)
+    disabled = []
+    for meter_id, meter in meters.items():
+        if meter.meter_type_code != HEAT_COST_ALLOCATOR_TYPE:
+            continue
+        entity_id = registry.async_get_entity_id(
+            SENSOR_DOMAIN, DOMAIN, _consumption_unique_id(meter_id)
+        )
+        entity = registry.async_get(entity_id) if entity_id is not None else None
+        if entity is not None and entity.disabled:
+            disabled.append(meter_id)
+    return sorted(disabled)
+
+
+def _restored_readings(raw: Any) -> list[_Reading]:
+    """Read the stored earlier readings, skipping any that cannot be read."""
+    readings: list[_Reading] = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            day, value = item
+            readings.append((_as_date(day), float(value)))
+        except (TypeError, ValueError):
+            continue
+    return readings
+
+
 @dataclass
 class BrunataRestoredData(ExtraStoredData):
     """The cached value in its native unit, and the meter it came from.
@@ -178,6 +235,12 @@ class BrunataRestoredData(ExtraStoredData):
     mounting_date: str | None
     native_value: float | None = None
     native_unit_of_measurement: str | None = None
+    # Also kept here, because an unavailable state has no attributes.
+    reading_date: str | None = None
+    last_reset: str | None = None
+    earlier_readings: list[_Reading] = field(default_factory=list)
+    # False for a store written before these fields existed.
+    has_reading_date: bool = True
 
     def as_dict(self) -> dict[str, Any]:
         """Serialise for the restore store."""
@@ -186,11 +249,16 @@ class BrunataRestoredData(ExtraStoredData):
             "mounting_date": self.mounting_date,
             "native_value": self.native_value,
             "native_unit_of_measurement": self.native_unit_of_measurement,
+            "reading_date": self.reading_date,
+            "last_reset": self.last_reset,
+            "earlier_readings": [
+                [format_date(day), value] for day, value in self.earlier_readings
+            ],
         }
 
     @classmethod
     def from_dict(cls, restored: dict[str, Any]) -> BrunataRestoredData | None:
-        """Rebuild the meter's identity, or None if its keys are missing.
+        """Rebuild all but the value, or None if the meter's keys are missing.
 
         The value is read through RestoreSensor.async_get_last_sensor_data().
         """
@@ -198,7 +266,14 @@ class BrunataRestoredData(ExtraStoredData):
             return None
         if "meter_no" not in restored or "mounting_date" not in restored:
             return None
-        return cls(restored["meter_no"], restored["mounting_date"])
+        return cls(
+            restored["meter_no"],
+            restored["mounting_date"],
+            reading_date=restored.get("reading_date"),
+            last_reset=restored.get("last_reset"),
+            earlier_readings=_restored_readings(restored.get("earlier_readings")),
+            has_reading_date="reading_date" in restored,
+        )
 
 
 async def async_setup_entry(
@@ -261,6 +336,13 @@ async def async_setup_entry(
                     )
                 )
 
+        for meter_id in disabled_allocator_ids(hass, dict(unseen)):
+            _LOGGER.info(
+                "Heat cost allocator %s is left out of the total, because its "
+                "consumption sensor is disabled",
+                meter_id,
+            )
+
         _LOGGER.debug(
             "Registering %s entities for %s meter(s) not yet registered: %s",
             len(entities),
@@ -319,9 +401,7 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             if meter.meter_type_code == HEAT_COST_ALLOCATOR_TYPE
             else None
         )
-        # The statistics hang on this string. Not built from DEVICE_ID_PREFIX,
-        # so changing that prefix cannot rename the sensor.
-        self._attr_unique_id = f"brunata_{self._meter_id}_consumption"
+        self._attr_unique_id = _consumption_unique_id(self._meter_id)
         # Identify the physical device; a change means it was replaced.
         self._meter_no = meter.meter_no
         self._mounting_date: datetime | None = meter.mounting_date
@@ -340,6 +420,22 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
         # for yet is.
         self._reset_confirmed: tuple[date, float, date] | None = None
         self._reset_declined: tuple[date, float, date, float] | None = None
+        # The accepted readings before the current one, oldest first.
+        self._earlier_readings: list[_Reading] = []
+        # The first reading that suggests the current value was too high, as
+        # (reading, its time, the earlier reading it stays above).
+        self._pending_correction: (
+            tuple[_Reading, datetime | None, _Reading] | None
+        ) = None
+        # True once a newer reading says the same.
+        self._correction_repeated = False
+        # Brunata's answer for an allocator: True for a correction, False for
+        # a reset, None while it is unknown.
+        self._correction_confirmed: bool | None = None
+        self._correction_check_task: asyncio.Task[None] | None = None
+        # What _accept_reading() took a fall for. Only valid right after it.
+        self._is_correction = False
+        self._is_new_cycle = False
         # The last accepted reading. Only changed in _apply_latest_reading().
         self._attr_native_value = None
         # As an ISO string for the attribute, and as a date for comparisons.
@@ -366,8 +462,12 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             self._attr_icon = "mdi:gauge"
 
         self._cumulative = _is_cumulative_unit(unit, raw_unit)
+        # TOTAL, not TOTAL_INCREASING: a correction must be subtracted, and
+        # TOTAL_INCREASING counts a large fall as a new meter cycle. A real new
+        # cycle is marked with last_reset. That stays None until the first one,
+        # or Home Assistant would count the whole meter as consumption.
         self._attr_state_class = (
-            SensorStateClass.TOTAL_INCREASING
+            SensorStateClass.TOTAL
             if self._cumulative
             else SensorStateClass.MEASUREMENT
         )
@@ -412,29 +512,46 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
         """Restore the last reading and the baseline for the decrease guard."""
         await super().async_added_to_hass()
 
+        restored_extra: BrunataRestoredData | None = None
         last_extra = await self.async_get_last_extra_data()
         if last_extra is not None:
             restored_extra = BrunataRestoredData.from_dict(last_extra.as_dict())
-            if restored_extra is not None:
-                self._meter_no = restored_extra.meter_no
-                self._mounting_date = parse_timestamp(
-                    restored_extra.mounting_date
-                )
+        if restored_extra is not None:
+            self._meter_no = restored_extra.meter_no
+            self._mounting_date = parse_timestamp(restored_extra.mounting_date)
 
         last_state = await self.async_get_last_state()
-        if last_state is not None and last_state.state not in (
-            STATE_UNKNOWN,
-            STATE_UNAVAILABLE,
-        ):
-            restored = await self._async_restored_native_value(last_state)
-            if restored is not None:
-                self._attr_native_value = restored
-                restored_date = last_state.attributes.get("reading_date")
-                self._last_reading_date = format_date(restored_date)
-                self._last_reading_day = _as_date(restored_date)
+        if last_state is not None:
+            await self._async_restore_reading(last_state, restored_extra)
 
         self._apply_latest_reading()
         self._report_allocator_reading()
+
+    async def _async_restore_reading(
+        self, last_state: State, extra: BrunataRestoredData | None
+    ) -> None:
+        """Restore the last accepted reading and what the guard remembers.
+
+        An unavailable state has neither value nor attributes, so the reading
+        then comes from the stored data alone. A store without the reading date
+        is not used for that: the reset check needs the date.
+        """
+        has_date = extra is not None and extra.has_reading_date
+        if last_state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE) and not has_date:
+            return
+        restored = await self._async_restored_native_value(last_state)
+        if restored is None:
+            return
+
+        self._attr_native_value = restored
+        restored_date = (
+            extra.reading_date if has_date else last_state.attributes.get("reading_date")
+        )
+        self._last_reading_date = format_date(restored_date)
+        self._last_reading_day = _as_date(restored_date)
+        if extra is not None and self._cumulative:
+            self._earlier_readings = extra.earlier_readings
+            self._attr_last_reset = parse_timestamp(extra.last_reset)
 
     async def _async_restored_native_value(self, last_state: State) -> float | None:
         """Return the stored value, or None if it is not in the native unit.
@@ -474,6 +591,9 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
         if self._reset_check_task is not None:
             self._reset_check_task.cancel()
             self._reset_check_task = None
+        if self._correction_check_task is not None:
+            self._correction_check_task.cancel()
+            self._correction_check_task = None
         await super().async_will_remove_from_hass()
 
     @property
@@ -488,6 +608,9 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             ),
             native_value=self._attr_native_value,
             native_unit_of_measurement=self._attr_native_unit_of_measurement,
+            reading_date=self._last_reading_date,
+            last_reset=format_date(self.last_reset),
+            earlier_readings=list(self._earlier_readings),
         )
 
     @callback
@@ -520,14 +643,21 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
             self._device_model = model
             self._async_update_device_registry(name, model)
 
+        self._is_correction = False
+        self._is_new_cycle = False
         if meter.value is None or not self._accept_reading(meter):
             return
+
+        self._remember_earlier_reading(meter)
+        if self._is_new_cycle:
+            self._attr_last_reset = dt_util.utcnow()
 
         # The baseline moves, so earlier warnings and answers no longer apply.
         self._decrease_warned = False
         self._pending_fall = None
         self._reset_confirmed = None
         self._reset_declined = None
+        self._clear_pending_correction()
         self._attr_native_value = meter.value
         # Only known values replace the baseline.
         if meter.meter_no is not None:
@@ -543,13 +673,48 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
 
         self._report_allocator_reading()
 
+    def _remember_earlier_reading(self, meter: BrunataMeter) -> None:
+        """Update the earlier readings before the accepted reading replaces the last.
+
+        Without a rise the last reading adds nothing. After a new cycle none of
+        them apply, and after a correction only those the new value is not below.
+        """
+        previous = self._attr_native_value
+        if self._is_new_cycle:
+            self._earlier_readings = []
+        elif self._is_correction:
+            self._earlier_readings = [
+                reading for reading in self._earlier_readings if reading[1] <= meter.value
+            ]
+        elif self._cumulative and previous is not None and meter.value > previous:
+            last_day = self._last_reading_day
+            kept = self._earlier_readings
+            if self._resets_annually:
+                kept = [
+                    (day, value)
+                    for day, value in kept
+                    if day is not None
+                    and last_day is not None
+                    and last_day - day <= _EARLIER_READINGS_AGE
+                ]
+            self._earlier_readings = [*kept, (last_day, previous)][-_EARLIER_READINGS:]
+
+    def _clear_pending_correction(self) -> None:
+        """Forget a suspected correction."""
+        self._pending_correction = None
+        self._correction_repeated = False
+        self._correction_confirmed = None
+
     @callback
     def _report_allocator_reading(self) -> None:
         """Pass the accepted value on to the total sensor, if this is an allocator."""
         if self._allocator_readings is None or self._attr_native_value is None:
             return
         self._allocator_readings.report(
-            self._meter_id, float(self._attr_native_value), self._raw_unit
+            self._meter_id,
+            float(self._attr_native_value),
+            self._raw_unit,
+            correction=self._is_correction,
         )
 
     @callback
@@ -578,12 +743,14 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
         from before the last accepted one: after a reset, an old reading would
         count the whole year again. A decrease is accepted only when:
 
-        1. the meter number or mounting date changed (any meter type); or
+        1. the meter number or mounting date changed (any meter type);
         2. Brunata's daily consumption confirms a heat cost allocator reset, on
            any date. The reading is held back until a second reading bears
            it out and Brunata has the figures.
            The turn of the year decides only if Brunata cannot be asked or has
-           not answered in time.
+           not answered in time; or
+        3. the reading is not below an earlier accepted one, so the last
+           accepted reading was too high. See _accept_correction().
 
         Anything else is rejected, since a false fall would be counted as
         consumption when the value climbs back.
@@ -621,7 +788,15 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
                 previous,
                 value,
             )
+            self._is_new_cycle = True
             return True
+
+        good = self._earlier_reading_below(value)
+        if good is not None and not self._is_outdated(meter.reading_date):
+            return self._accept_correction(meter, good)
+        if self._must_be_a_correction(meter):
+            if self._accept_correction(meter, (None, 0.0)):
+                return True
 
         if self._resets_annually:
             if self._is_outdated(meter.reading_date):
@@ -646,10 +821,200 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
                     value,
                     meter.reading_date,
                 )
+                self._is_new_cycle = True
                 return True
 
         self._warn_about_decrease(previous, value, meter.reading_date)
         return False
+
+    def _earlier_reading_below(self, value: float) -> _Reading | None:
+        """Return the newest earlier reading that a fallen value is not below."""
+        for reading in reversed(self._earlier_readings):
+            if reading[1] <= value:
+                return reading
+        return None
+
+    def _must_be_a_correction(self, meter: BrunataMeter) -> bool:
+        """Return True if a fall has no other explanation, without an earlier reading.
+
+        None is remembered just after an update, so this frees a sensor that was
+        already stuck. Only for a meter that is never reset and that Brunata
+        still reports with the same number and mounting date.
+        """
+        return (
+            not self._earlier_readings
+            and not self._resets_annually
+            and meter.meter_no is not None
+            and meter.meter_no == self._meter_no
+            and meter.mounting_date is not None
+            and meter.mounting_date == self._mounting_date
+        )
+
+    def _accept_correction(self, meter: BrunataMeter, good: _Reading) -> bool:
+        """Decide on a fall that stays above an earlier accepted reading.
+
+        A meter cannot run backwards, so either the last accepted reading was
+        too high or this one is too low. A newer reading that is still lower
+        decides it.
+
+        An allocator that had barely started counting can also have been reset
+        to a value above an earlier one, so Brunata is asked as well. Without a
+        newer reading it is asked after two days, as for a reset.
+        """
+        previous = self._attr_native_value
+        pending = self._pending_correction
+        if pending is None or pending[2] != good:
+            self._clear_pending_correction()
+            pending = ((meter.reading_date, meter.value), meter.reading_time, good)
+            self._pending_correction = pending
+            _LOGGER.debug(
+                "Meter %s fell from %s to %s; waiting for another reading to show "
+                "whether %s was too high",
+                self._meter_id,
+                previous,
+                meter.value,
+                previous,
+            )
+        elif self._is_newer(meter, pending):
+            self._correction_repeated = True
+
+        ask_brunata = self._resets_annually and self._can_ask_brunata(meter)
+        day = pending[0][0]
+        if not self._correction_repeated and not (
+            ask_brunata and day is not None and self._waited_long_enough(day)
+        ):
+            return False
+
+        if ask_brunata:
+            if self._correction_confirmed is None:
+                self._ask_brunata_about_correction(pending, meter.allocation_unit)
+                return False
+            if not self._correction_confirmed:
+                _LOGGER.info(
+                    "Meter %s annual reset accepted: %s -> %s (reading date %s)",
+                    self._meter_id,
+                    previous,
+                    meter.value,
+                    meter.reading_date,
+                )
+                self._is_new_cycle = True
+                return True
+
+        _LOGGER.info(
+            "Meter %s corrected from %s to %s (reading date %s): the earlier "
+            "reading was too high",
+            self._meter_id,
+            previous,
+            meter.value,
+            meter.reading_date,
+        )
+        self._is_correction = True
+        return True
+
+    @staticmethod
+    def _is_newer(
+        meter: BrunataMeter, pending: tuple[_Reading, datetime | None, _Reading]
+    ) -> bool:
+        """Return True if a reading was taken after the pending one.
+
+        Without dates, a different value is taken as a newer reading.
+        """
+        (day, value), time, _ = pending
+        if time is not None and meter.reading_time is not None:
+            return meter.reading_time > time
+        if day is not None and meter.reading_date is not None:
+            return meter.reading_date > day
+        return meter.value != value
+
+    def _ask_brunata_about_correction(
+        self,
+        pending: tuple[_Reading, datetime | None, _Reading],
+        allocation_unit: str,
+    ) -> None:
+        """Ask Brunata in the background, unless it is already being asked."""
+        if (
+            self._correction_check_task is not None
+            or self.coordinator.is_rate_limited
+            or self.coordinator.is_login_paused
+        ):
+            return
+        # Not eager, so the answer cannot arrive inside this update.
+        self._correction_check_task = self.hass.async_create_background_task(
+            self._async_check_correction(pending, allocation_unit),
+            name=f"brunata correction check {self._meter_id}",
+            eager_start=False,
+        )
+
+    async def _async_check_correction(
+        self,
+        pending: tuple[_Reading, datetime | None, _Reading],
+        allocation_unit: str,
+    ) -> None:
+        """Tell an allocator's correction from a reset, and act on the answer.
+
+        If it was a reset, both the rise since the earlier reading and the new
+        value were real, and Brunata's consumption covers them. Without an
+        answer after two days it is a correction: a reset that gets here has
+        only a few readings of consumption behind it.
+        """
+        (fall_day, value), _, (good_day, good_value) = pending
+        rise = self._attr_native_value - good_value
+        days: list[float | None] | None = None
+        if fall_day is not None and good_day is not None and good_day <= fall_day:
+            try:
+                days = await self._async_daily_consumption(
+                    allocation_unit, good_day, fall_day
+                )
+            finally:
+                self._correction_check_task = None
+        else:
+            self._correction_check_task = None
+
+        if self._pending_correction != pending:
+            # A reading was accepted while the question was out.
+            return
+
+        # Every day may be rounded down, so each may lack up to one unit.
+        rounding = (len(days) - 1) * _CONSUMPTION_TOLERANCE if days else 0.0
+        is_reset = _consumption_shows_reset(days, rise + value - rounding)
+        if is_reset is False and dt_util.now().date() <= fall_day:
+            # The figure for the current day is still changing.
+            is_reset = None
+        if is_reset is None and fall_day is not None and not self._waited_long_enough(fall_day):
+            return
+
+        self._correction_confirmed = not is_reset
+        self._apply_latest_reading()
+        self.async_write_ha_state()
+
+    async def _async_daily_consumption(
+        self, allocation_unit: str, first_day: date, last_day: date
+    ) -> list[float | None] | None:
+        """Ask Brunata for the consumption on whole local days, both included.
+
+        None if the request failed. Fewer days than asked for is not a complete
+        answer, so a null day is added.
+        """
+        try:
+            days = await self.coordinator.client.async_get_daily_consumption(
+                self._meter_id,
+                allocation_unit,
+                dt_util.start_of_local_day(first_day),
+                dt_util.start_of_local_day(last_day + timedelta(days=1)),
+            )
+        except BrunataError as err:
+            if isinstance(err, BrunataApiError) and err.status == 429:
+                self.coordinator.async_start_rate_limit_pause(err.retry_after)
+            _LOGGER.debug(
+                "Meter %s: could not ask Brunata Online about the fall, will ask "
+                "again at the next poll: %s",
+                self._meter_id,
+                err,
+            )
+            return None
+        if days is not None and len(days) <= (last_day - first_day).days:
+            return [*days, None]
+        return days
 
     def _is_outdated(self, reading_date: date | None) -> bool:
         """Return True for an allocator reading from before the last accepted one.
@@ -776,20 +1141,8 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
         baseline_day, baseline_value, fall_day, value = question
         days: list[float | None] | None = None
         try:
-            days = await self.coordinator.client.async_get_daily_consumption(
-                self._meter_id,
-                allocation_unit,
-                dt_util.start_of_local_day(baseline_day),
-                dt_util.start_of_local_day(fall_day + timedelta(days=1)),
-            )
-        except BrunataError as err:
-            if isinstance(err, BrunataApiError) and err.status == 429:
-                self.coordinator.async_start_rate_limit_pause(err.retry_after)
-            _LOGGER.debug(
-                "Meter %s: could not ask Brunata Online about the fall, will ask "
-                "again at the next poll: %s",
-                self._meter_id,
-                err,
+            days = await self._async_daily_consumption(
+                allocation_unit, baseline_day, fall_day
             )
         finally:
             self._reset_check_task = None
@@ -800,10 +1153,6 @@ class BrunataSensor(BrunataMeterEntity, RestoreSensor):
         ):
             # The baseline moved while the question was out.
             return
-
-        # Fewer days than asked for is not a complete answer.
-        if days is not None and len(days) <= (fall_day - baseline_day).days:
-            days = [*days, None]
 
         is_reset = _consumption_shows_reset(days, value)
         if is_reset is False and dt_util.now().date() <= fall_day:
