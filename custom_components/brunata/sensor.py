@@ -48,6 +48,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# The coordinator does the polling, so entity updates need no limit.
+PARALLEL_UPDATES = 0
+
 # Meter types Brunata zeroes once a year: the heat cost allocator. The reset
 # date follows the building's billing period (1 January on some accounts,
 # 1 June on another, issue #88). Matched on the code, not the translated name.
