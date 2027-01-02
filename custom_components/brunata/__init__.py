@@ -59,6 +59,13 @@ _RATE_LIMIT_MAX_BACKOFF = timedelta(hours=24)
 _FAILURES_BEFORE_WARNING = 3
 _FAILURE_WARNING_INTERVAL = timedelta(hours=24)
 
+# Wait after a rejected login before the same password is sent again. The first
+# retry is the next hourly poll, in case the rejection was a mistake; after
+# that once a day. Both are a little short, so the scheduled poll is not missed.
+# A new password reloads the entry, which builds a new coordinator.
+_LOGIN_FIRST_RETRY = timedelta(minutes=55)
+_LOGIN_LATER_RETRY = timedelta(hours=23, minutes=55)
+
 # The 429 deadline per config entry. In hass.data, because every setup retry
 # builds a new coordinator.
 _RATE_LIMITS_KEY = f"{DOMAIN}_rate_limited_until"
@@ -243,6 +250,9 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         # needs these to show an outage.
         self.last_connection_error: str | None = None
         self._last_failure_warning: datetime | None = None
+        # After a rejected login: when it may be tried again, and why it failed.
+        self.login_retry_at: datetime | None = None
+        self._login_error = ""
         super().__init__(
             hass,
             _LOGGER,
@@ -268,6 +278,21 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         """Return True while a 429 pause is running."""
         until = self.rate_limited_until
         return until is not None and dt_util.utcnow() < until
+
+    @property
+    def is_login_paused(self) -> bool:
+        """Return True while a rejected password must not be sent again."""
+        return self.login_retry_at is not None and dt_util.utcnow() < self.login_retry_at
+
+    def _start_login_pause(self, error: str) -> None:
+        """Hold back the rejected password. Cleared by a successful update."""
+        wait = _LOGIN_FIRST_RETRY if self.login_retry_at is None else _LOGIN_LATER_RETRY
+        self.login_retry_at = dt_util.utcnow() + wait
+        self._login_error = error
+        _LOGGER.info(
+            "Brunata Online rejected the login; not trying the same password again until %s",
+            self.login_retry_at,
+        )
 
     @callback
     def async_start_rate_limit_pause(self, retry_after: float | None) -> None:
@@ -308,7 +333,7 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
 
     @callback
     def async_should_poll(self, now: datetime) -> bool:
-        """Return False only while a 429 pause is running.
+        """Return False only during a 429 pause or after a rejected login.
 
         Every other hour polls. A slower schedule would book readings in the
         wrong hour, since Home Assistant counts consumption in the hour it was
@@ -324,20 +349,30 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
             # Cleared only here. async_setup_entry() reads it but never clears it.
             self.rate_limited_until = None
 
+        if self.login_retry_at is not None and now < self.login_retry_at:
+            _LOGGER.debug(
+                "Skipping this poll: Brunata Online rejected the login, next try after %s",
+                self.login_retry_at,
+            )
+            return False
+
         return True
 
     async def _async_update_data(self) -> dict[str, BrunataMeter]:
         """Fetch data from the API."""
-        # The schedule checks async_should_poll(); this stops a manual refresh
+        # The schedule checks async_should_poll(); these stop a manual refresh
         # (homeassistant.update_entity).
         if self.is_rate_limited:
             raise UpdateFailed(
                 f"Brunata Online rate-limited this integration until {self.rate_limited_until}"
             )
+        if self.is_login_paused:
+            raise ConfigEntryAuthFailed(self._login_error)
 
         try:
             meters = await self.client.async_get_meters()
         except BrunataAuthError as err:
+            self._start_login_pause(str(err))
             raise ConfigEntryAuthFailed(str(err)) from err
         except BrunataConnectionError as err:
             # Keep the previous values so the statistics get no gap.
@@ -361,4 +396,5 @@ class BrunataDataUpdateCoordinator(DataUpdateCoordinator[dict[str, BrunataMeter]
         self._last_failure_warning = None
         self.last_success = dt_util.utcnow()
         self.last_connection_error = None
+        self.login_retry_at = None
         return meters
