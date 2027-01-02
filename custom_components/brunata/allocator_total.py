@@ -30,15 +30,21 @@ class AllocatorReadings:
         """Initialize."""
         self.values: dict[str, float] = {}
         self.units: dict[str, str] = {}
+        # Meters whose newest value corrects one that was too high.
+        self.corrected: set[str] = set()
         self._listener: Callable[[], None] | None = None
 
     @callback
-    def report(self, meter_id: str, value: float, unit: str) -> None:
+    def report(
+        self, meter_id: str, value: float, unit: str, *, correction: bool = False
+    ) -> None:
         """Record a meter's accepted value and tell the total sensor."""
         if self.values.get(meter_id) == value and self.units.get(meter_id) == unit:
             return
         self.values[meter_id] = value
         self.units[meter_id] = unit
+        if correction:
+            self.corrected.add(meter_id)
         if self._listener is not None:
             self._listener()
 
@@ -93,9 +99,11 @@ class BrunataAllocatorTotalSensor(
 
     Counts what the allocators' own sensors accept: an increase adds the
     difference, and a fall (an annual reset or a replaced meter, both already
-    accepted by that sensor) adds the new value. The total therefore never
-    falls, so a reset that the allocators report at different times cannot be
-    counted twice in the statistics.
+    accepted by that sensor) adds the new value. A reset that the allocators
+    report at different times can therefore not be counted twice in the
+    statistics. The total only falls when an allocator corrects a reading that
+    was too high, and Home Assistant then subtracts the difference, because the
+    state class is TOTAL without last_reset.
 
     Starts at 0 when it is first created; a meter's first reading is only its
     baseline.
@@ -103,7 +111,7 @@ class BrunataAllocatorTotalSensor(
 
     _attr_has_entity_name = True
     _attr_translation_key = "allocator_total"
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_state_class = SensorStateClass.TOTAL
     _attr_suggested_display_precision = 1
     _attr_icon = "mdi:radiator"
 
@@ -176,7 +184,9 @@ class BrunataAllocatorTotalSensor(
                 continue
             # A meter's first reading is only its baseline.
             baseline = self._baselines.get(meter_id)
-            if baseline is not None and value > baseline:
+            corrected = meter_id in self._readings.corrected
+            self._readings.corrected.discard(meter_id)
+            if baseline is not None and (value > baseline or corrected):
                 total += value - baseline
             elif baseline is not None and value < baseline:
                 total += value
